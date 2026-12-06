@@ -1,0 +1,11 @@
+{
+    "display_name": "美化无损加速舱 (Theme Booster)",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "ST Theme Booster",
+    "version": "1.0.0",
+    "homePage": ""
+}

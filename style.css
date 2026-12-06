@@ -1,0 +1,224 @@
+/* ==========================================================================
+   美化无损加速舱 (ST Theme Booster) - 核心运行时与面板样式
+   原则：绝不占用 .mes / .mes_block 的 ::before 与 ::after 伪元素
+   ========================================================================== */
+
+/* --- 1. 视口外安全休眠（仅对离屏消息生效，屏内 100% 保持原样） --- */
+#chat .mes.sttb-offscreen {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+    contain: layout style !important;
+}
+
+#chat .mes.sttb-offscreen * {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    animation-play-state: paused !important;
+    transition: none !important;
+}
+
+#chat .mes.sttb-offscreen .sttb-blur-layer {
+    display: none !important;
+}
+
+/* --- 2. 静态壁纸预模糊替身层（不抢占伪元素，不破坏 overflow: visible） --- */
+body.sttb-preblur-active #chat .mes.sttb-has-blur-layer {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+.sttb-blur-layer {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: -1;
+    background-image: var(--sttb-blurred-bg);
+    background-size: cover;
+    background-position: center;
+    background-attachment: fixed;
+    background-repeat: no-repeat;
+    transform: translateZ(0);
+    will-change: auto;
+}
+
+/* --- 3. 流式输出降载（AI 吐字期间锁定重绘范围） --- */
+body.sttb-mode-lossless.sttb-generating #chat .mes:not(.last_mes),
+body.sttb-mode-turbo.sttb-generating #chat .mes:not(.last_mes) {
+    pointer-events: auto;
+    contain: layout style !important;
+}
+
+body.sttb-mode-turbo.sttb-generating #chat .mes:not(.last_mes) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+/* --- 4. 极速流畅模式（针对低配手机或超长对话） --- */
+body.sttb-mode-turbo #chat {
+    mask: none !important;
+    -webkit-mask: none !important;
+}
+
+body.sttb-mode-turbo #chat .mes {
+    --ca-blur: 6px !important;
+}
+
+body.sttb-mode-turbo.sttb-scrolling #chat .mes {
+    box-shadow: none !important;
+}
+
+/* --- 5. 插件设置面板样式（极简低饱和，避免被主题污染） --- */
+#sttb_settings_panel {
+    margin: 6px 0;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+}
+
+.sttb-card {
+    padding: 12px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(128, 128, 128, 0.22);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.sttb-status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(128, 128, 128, 0.1);
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+.sttb-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 99px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgba(99, 94, 70, 0.18);
+    white-space: nowrap;
+}
+
+.sttb-mode-group {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+}
+
+.sttb-mode-btn {
+    padding: 7px 6px !important;
+    border-radius: 8px !important;
+    font-size: 12px !important;
+    text-align: center;
+    cursor: pointer;
+    border: 1px solid rgba(128, 128, 128, 0.28) !important;
+    opacity: 0.72;
+    transition: opacity 0.15s ease, transform 0.12s ease;
+}
+
+.sttb-mode-btn.active {
+    opacity: 1;
+    font-weight: 700;
+    box-shadow: 0 0 0 1.5px currentColor !important;
+}
+
+.sttb-btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.sttb-btn-row .menu_button {
+    flex: 1 1 110px;
+    justify-content: center;
+    font-size: 12px !important;
+}
+
+.sttb-theme-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 220px;
+    overflow-y: auto;
+    padding-right: 2px;
+}
+
+.sttb-theme-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 9px;
+    background: rgba(128, 128, 128, 0.08);
+    border: 1px solid rgba(128, 128, 128, 0.18);
+    font-size: 12px;
+}
+
+.sttb-theme-item.active {
+    border-color: currentColor;
+    background: rgba(128, 128, 128, 0.16);
+}
+
+.sttb-theme-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+}
+
+.sttb-theme-name {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sttb-theme-sub {
+    font-size: 10.5px;
+    opacity: 0.72;
+}
+
+.sttb-theme-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.sttb-mini-btn {
+    padding: 3px 8px !important;
+    min-height: 24px !important;
+    font-size: 11px !important;
+    border-radius: 6px !important;
+}
+
+.sttb-toggle-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+}
+
+.sttb-toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+}
+
+.sttb-hint {
+    font-size: 11px;
+    opacity: 0.74;
+    line-height: 1.5;
+}

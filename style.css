@@ -1,9 +1,5 @@
 /* ==========================================================================
-   美化盒子 (Theme Box) v2.0.0 - 独立运行时与面板样式
-   核心原则：
-   1. 彻底不碰酒馆原生 #custom_css 框
-   2. 绝不占用 .mes / .mes_block 的 ::before 与 ::after 伪元素
-   3. 滑块实时调控毛玻璃强度（0% 彻底释放 GPU，100% 原版实景模糊）
+   美化盒子 (Theme Box) v2.0.1 - 独立运行时与面板样式
    ========================================================================== */
 
 :root {
@@ -25,7 +21,7 @@
     transition: none !important;
 }
 
-/* --- 2. 毛玻璃滑块归零（0% 柔光无模糊·极速满帧，彻底免除 GPU 模糊合成） --- */
+/* --- 2. 毛玻璃滑块归零（0% 柔光无模糊·极速满帧） --- */
 body.sttb-blur-zero #chat .mes,
 body.sttb-blur-zero #chat .mes :is(.swipe_left, .swipe_right),
 body.sttb-blur-zero #top-bar,
@@ -59,10 +55,11 @@ body.sttb-mobile-opt.sttb-scrolling #chat .mes {
     box-shadow: none !important;
 }
 
-/* --- 4. 美化盒子面板样式（紧凑、适配手机与平板、抗主题污染） --- */
+/* --- 4. 美化盒子面板样式 --- */
 #sttb_settings_panel {
     margin: 6px 0;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+    color: var(--SmartThemeBodyColor, inherit);
 }
 
 .sttb-card {
@@ -73,6 +70,7 @@ body.sttb-mobile-opt.sttb-scrolling #chat .mes {
     display: flex;
     flex-direction: column;
     gap: 11px;
+    color: var(--SmartThemeBodyColor, inherit);
 }
 
 .sttb-status-bar {
@@ -99,7 +97,6 @@ body.sttb-mobile-opt.sttb-scrolling #chat .mes {
     flex-shrink: 0;
 }
 
-/* 主导入大按钮 */
 .sttb-primary-actions {
     display: flex;
     gap: 6px;
@@ -114,7 +111,6 @@ body.sttb-mobile-opt.sttb-scrolling #chat .mes {
     white-space: nowrap !important;
 }
 
-/* 毛玻璃流畅度滑块卡片 */
 .sttb-slider-box {
     padding: 9px 10px;
     border-radius: 9px;
@@ -147,7 +143,6 @@ body.sttb-mobile-opt.sttb-scrolling #chat .mes {
     margin-top: -2px;
 }
 
-/* 开关列表 */
 .sttb-toggle-list {
     display: flex;
     flex-direction: column;
@@ -163,7 +158,6 @@ body.sttb-mobile-opt.sttb-scrolling #chat .mes {
     cursor: pointer;
 }
 
-/* 主题仓库列表 */
 .sttb-section-title {
     font-size: 11.5px;
     font-weight: 700;

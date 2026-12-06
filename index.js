@@ -1,16 +1,12 @@
 /**
- * 美化盒子 (Theme Box) v2.0.0
- * 独立于酒馆原生主题与自定义 CSS 框的傻瓜式美化仓库 + 性能加速引擎
+ * 美化盒子 (Theme Box) v2.0.1
  *
- * v2.0.0 核心特性：
- * 1. 彻底不碰酒馆原生 #custom_css 框：启用盒子内主题时自动静默挂起原生 <style id="custom-style">，
- *    停用即恢复，杜绝双份 CSS 渲染，绝不与第三方 CSS 编辑器插件打架。
- * 2. 完整解析 SillyTavern 美化 .json（支持一次多选导入）：
- *    自动同步配色、字号、聊天气泡宽度、模糊基准、计时器/楼层/Token/时间戳开关与 custom_css。
- * 3. 毛玻璃流畅度滑块（0% ~ 100%）：
- *    实时缩放任意作者 CSS 中的 backdrop-filter 模糊半径，拉到 0% 彻底释放手机 GPU 模糊开销，
- *    同时 100% 保持原版配色、边框、排版与所有伪元素。
- * 4. 高楼层离屏真休眠（content-visibility: hidden + 锁高）+ 全局 :has() 自动转译。
+ * v2.0.1 关键修复：
+ * 修复预设界面、世界书界面、背景面板、角色卡面板与聊天引号文字颜色未还原的问题。
+ * 原因：SillyTavern 将 --SmartThemeBodyColor / --SmartThemeBlurTintColor / --SmartThemeQuoteColor
+ * 等原生变量直接写在了 <html> 的行内 style 上，优先级高于普通 :root 样式表。
+ * 修复：在注入变量时加上 !important 并同步更新 <html> 行内变量（停用时完整还原），
+ * 同时同步 fast_ui_mode (body.no-blur) 等界面状态，彻底 100% 还原所有界面配色。
  */
 (function () {
     'use strict';
@@ -22,7 +18,6 @@
     const STYLE_LINK_ID = 'sttb-box-theme-css';
     const VARS_STYLE_ID = 'sttb-box-theme-vars';
 
-    // 需要从美化 JSON 同步的酒馆基础参数白名单（绝不包含 custom_css）
     const SYNC_SETTINGS_KEYS = [
         'blur_strength',
         'main_text_color',
@@ -56,13 +51,27 @@
         'show_swipe_num_all_messages',
     ];
 
+    const COLOR_VAR_MAP = {
+        main_text_color: '--SmartThemeBodyColor',
+        italics_text_color: '--SmartThemeEmColor',
+        underline_text_color: '--SmartThemeUnderlineColor',
+        quote_text_color: '--SmartThemeQuoteColor',
+        blur_tint_color: '--SmartThemeBlurTintColor',
+        chat_tint_color: '--SmartThemeChatTintColor',
+        user_mes_blur_tint_color: '--SmartThemeUserMesBlurTintColor',
+        bot_mes_blur_tint_color: '--SmartThemeBotMesBlurTintColor',
+        shadow_color: '--SmartThemeShadowColor',
+        border_color: '--SmartThemeBorderColor',
+    };
+
     const DEFAULT_SETTINGS = {
-        activeThemeId: null,       // 当前生效的盒子主题 ID
-        blurScalePercent: 50,      // 毛玻璃流畅度滑块：0 ~ 100（默认 50% 兼顾清透与流畅）
-        enableOffscreenSleep: true,// 高楼层离屏真休眠
-        enableMobileOpt: true,     // 移动端滤镜减负 + :has() 自动转译 + 防滚动重绘
-        syncThemeParams: true,     // 导入/切换时自动同步 JSON 里的配色与开关参数
-        nativeSnapshot: null,      // 启用前备份的酒馆基础参数（停用时还原）
+        activeThemeId: null,
+        blurScalePercent: 50,
+        enableOffscreenSleep: true,
+        enableMobileOpt: true,
+        syncThemeParams: true,
+        nativeSnapshot: null,
+        nativeInlineVars: null,
     };
 
     let state = {
@@ -79,9 +88,6 @@
         totalMesCount: 0,
     };
 
-    // =========================================================================
-    // 工具函数 & SillyTavern 上下文
-    // =========================================================================
     function getSTContext() {
         try {
             if (window.SillyTavern && typeof window.SillyTavern.getContext === 'function') {
@@ -117,7 +123,7 @@
     }
 
     // =========================================================================
-    // 1. IndexedDB 独立仓库（完全存放在用户本地浏览器，0 占用 GitHub）
+    // 1. IndexedDB 独立仓库
     // =========================================================================
     function openDB() {
         return new Promise((resolve, reject) => {
@@ -168,7 +174,7 @@
     }
 
     // =========================================================================
-    // 2. 无损挂起/恢复酒馆原生 <style id="custom-style">（彻底不碰原生文本框）
+    // 2. 无损挂起/恢复酒馆原生 <style id="custom-style">
     // =========================================================================
     function setNativeStyleSuspended(suspended) {
         const nativeStyle = document.getElementById('custom-style');
@@ -182,7 +188,6 @@
 
     function watchNativeStyleTag() {
         if (state.nativeStyleObserver) state.nativeStyleObserver.disconnect();
-        // 防止酒馆内部刷新重写 <style id="custom-style"> 时重新激活双份样式
         state.nativeStyleObserver = new MutationObserver(() => {
             if (state.settings.activeThemeId) {
                 setNativeStyleSuspended(true);
@@ -192,91 +197,73 @@
     }
 
     // =========================================================================
-    // 3. 自动同步 JSON 里的配色、字号、气泡宽度与开关参数
+    // 3. 完整同步 JSON 里的所有配色、字号、宽度与界面开关（高优先级覆盖行内变量）
     // =========================================================================
-    function buildThemeVarsCSS(meta) {
-        if (!meta || typeof meta !== 'object') return '';
-        const rules = [];
-        const map = {
-            main_text_color: '--SmartThemeBodyColor',
-            italics_text_color: '--SmartThemeEmColor',
-            underline_text_color: '--SmartThemeUnderlineColor',
-            quote_text_color: '--SmartThemeQuoteColor',
-            blur_tint_color: '--SmartThemeBlurTintColor',
-            chat_tint_color: '--SmartThemeChatTintColor',
-            user_mes_blur_tint_color: '--SmartThemeUserMesBlurTintColor',
-            bot_mes_blur_tint_color: '--SmartThemeBotMesBlurTintColor',
-            shadow_color: '--SmartThemeShadowColor',
-            border_color: '--SmartThemeBorderColor',
-        };
-        for (const [jsonKey, cssVar] of Object.entries(map)) {
+    function collectThemeCssVars(meta) {
+        const vars = {};
+        if (!meta || typeof meta !== 'object') return vars;
+
+        for (const [jsonKey, cssVar] of Object.entries(COLOR_VAR_MAP)) {
             if (meta[jsonKey]) {
-                rules.push(`    ${cssVar}: ${meta[jsonKey]};`);
+                vars[cssVar] = String(meta[jsonKey]);
             }
         }
         if (typeof meta.blur_strength === 'number') {
-            rules.push(`    --blurStrength: calc(${meta.blur_strength} * var(--sttb-blur-scale, 1));`);
+            vars['--blurStrength'] = `calc(${meta.blur_strength} * var(--sttb-blur-scale, 1))`;
+            vars['--SmartThemeBlurStrength'] = `calc(${meta.blur_strength} * var(--sttb-blur-scale, 1))`;
         }
         if (typeof meta.shadow_width === 'number') {
-            rules.push(`    --shadowWidth: ${meta.shadow_width};`);
+            vars['--shadowWidth'] = String(meta.shadow_width);
+            vars['--SmartThemeShadowWidth'] = String(meta.shadow_width);
         }
         if (typeof meta.font_scale === 'number') {
-            rules.push(`    --mainFontSize: calc(15px * ${meta.font_scale});`);
+            vars['--mainFontSize'] = `calc(15px * ${meta.font_scale})`;
+            vars['--fontScale'] = String(meta.font_scale);
         }
         if (typeof meta.chat_width === 'number') {
-            rules.push(`    --sheldWidth: ${meta.chat_width}vw;`);
+            vars['--sheldWidth'] = `${meta.chat_width}vw`;
         }
-        if (!rules.length) return '';
-        return `:root {\n${rules.join('\n')}\n}`;
+        return vars;
     }
 
     function applyThemeParamsToST(meta) {
         if (!state.settings.syncThemeParams || !meta) return;
 
-        // 1) 通过独立 <style> 注入 :root 配色与尺寸变量（立竿见影且随时可撤回）
+        const vars = collectThemeCssVars(meta);
+        const root = document.documentElement;
+
+        // 首次启用时备份 <html> 上原本的行内变量值，停用时可精准还原
+        if (!state.settings.nativeInlineVars) {
+            const inlineSnap = {};
+            Object.keys(vars).forEach((k) => {
+                inlineSnap[k] = root.style.getPropertyValue(k);
+            });
+            state.settings.nativeInlineVars = inlineSnap;
+            saveSettings();
+        }
+
+        // 1) 直接写入 <html> 行内变量（带 important 优先级），覆盖酒馆原生暗色主题
+        const importantRules = [];
+        for (const [k, v] of Object.entries(vars)) {
+            root.style.setProperty(k, v, 'important');
+            importantRules.push(`    ${k}: ${v} !important;`);
+        }
+
+        // 2) 同时写入高优先级 <style> 双重兜底，防止酒馆内部重刷行内变量
         let varsStyle = document.getElementById(VARS_STYLE_ID);
         if (!varsStyle) {
             varsStyle = document.createElement('style');
             varsStyle.id = VARS_STYLE_ID;
             document.head.appendChild(varsStyle);
         }
-        varsStyle.textContent = buildThemeVarsCSS(meta);
+        varsStyle.textContent = importantRules.length
+            ? `:root, html, body {\n${importantRules.join('\n')}\n}`
+            : '';
 
-        // 2) 同步酒馆基础开关（楼层号、Token 计数、计时器、时间戳、气泡模式等）
-        const ctx = getSTContext();
-        if (!ctx || !ctx.powerUserSettings) return;
-        const pus = ctx.powerUserSettings;
-
-        // 首次启用盒子主题时备份用户原本的基础设置，停用时可还原
-        if (!state.settings.nativeSnapshot) {
-            const snap = {};
-            SYNC_SETTINGS_KEYS.forEach((k) => {
-                if (k in pus) snap[k] = pus[k];
-            });
-            state.settings.nativeSnapshot = snap;
-            saveSettings();
+        // 3) 同步 body 状态类（fast_ui_mode / noShadows / chat_display / avatar_style 等）
+        if (typeof meta.fast_ui_mode === 'boolean') {
+            document.body.classList.toggle('no-blur', meta.fast_ui_mode);
         }
-
-        const domToggleMap = {
-            fast_ui_mode: 'no-blur',
-            noShadows: 'no-shadows',
-            compact_input_area: 'compact_input_area',
-            reduced_motion: 'reduced_motion',
-            waifuMode: 'waifuMode',
-            hideChatAvatars_enabled: 'hideChatAvatars',
-            mesIDDisplay_enabled: 'mesIDDisplay',
-            message_token_count_enabled: 'message_token_count',
-            timer_enabled: 'mes_timer',
-            timestamps_enabled: 'timestamps',
-        };
-
-        SYNC_SETTINGS_KEYS.forEach((k) => {
-            if (meta[k] !== undefined) {
-                pus[k] = meta[k];
-            }
-        });
-
-        // 同步常见的 body 类名，让气泡样式/无阴影/楼层/Token 立刻生效
         if (typeof meta.noShadows === 'boolean') {
             document.body.classList.toggle('no-shadows', meta.noShadows);
         }
@@ -296,8 +283,30 @@
         if (typeof meta.hideChatAvatars_enabled === 'boolean') {
             document.body.classList.toggle('hideChatAvatars', meta.hideChatAvatars_enabled);
         }
+        if (typeof meta.reduced_motion === 'boolean') {
+            document.body.classList.toggle('reduced-motion', meta.reduced_motion);
+        }
 
-        // 同步复选框 UI（如果面板已渲染）
+        // 4) 同步酒馆 powerUserSettings（不写 custom_css）
+        const ctx = getSTContext();
+        if (!ctx || !ctx.powerUserSettings) return;
+        const pus = ctx.powerUserSettings;
+
+        if (!state.settings.nativeSnapshot) {
+            const snap = {};
+            SYNC_SETTINGS_KEYS.forEach((k) => {
+                if (k in pus) snap[k] = pus[k];
+            });
+            state.settings.nativeSnapshot = snap;
+            saveSettings();
+        }
+
+        SYNC_SETTINGS_KEYS.forEach((k) => {
+            if (meta[k] !== undefined) {
+                pus[k] = meta[k];
+            }
+        });
+
         const checkboxIds = {
             timer_enabled: 'timer_enabled',
             timestamps_enabled: 'timestamps_enabled',
@@ -306,6 +315,7 @@
             hideChatAvatars_enabled: 'hideChatAvatars_enabled',
             noShadows: 'noShadows',
             compact_input_area: 'compact_input_area',
+            fast_ui_mode: 'fast_ui_mode',
         };
         for (const [key, domId] of Object.entries(checkboxIds)) {
             if (typeof meta[key] === 'boolean') {
@@ -321,35 +331,42 @@
         const varsStyle = document.getElementById(VARS_STYLE_ID);
         if (varsStyle) varsStyle.remove();
 
+        const root = document.documentElement;
+        if (state.settings.nativeInlineVars) {
+            for (const [k, v] of Object.entries(state.settings.nativeInlineVars)) {
+                if (v) root.style.setProperty(k, v);
+                else root.style.removeProperty(k);
+            }
+            state.settings.nativeInlineVars = null;
+        }
+
         const ctx = getSTContext();
         if (ctx && ctx.powerUserSettings && state.settings.nativeSnapshot) {
             const snap = state.settings.nativeSnapshot;
             Object.keys(snap).forEach((k) => {
                 ctx.powerUserSettings[k] = snap[k];
             });
+            if (typeof snap.fast_ui_mode === 'boolean') {
+                document.body.classList.toggle('no-blur', snap.fast_ui_mode);
+            }
             state.settings.nativeSnapshot = null;
-            saveSettings();
         }
+        saveSettings();
     }
 
     // =========================================================================
-    // 4. CSS 编译器：自动注入毛玻璃缩放因子 + 转译全局 :has() + 移动端减负
+    // 4. CSS 编译器：毛玻璃缩放 + 转译全局 :has() + 移动端减负
     // =========================================================================
     function scaleBackdropBlurInCSS(css) {
         let count = 0;
-        // 精确扫描 backdrop-filter / -webkit-backdrop-filter 里的 blur(...) 并乘以 --sttb-blur-scale
         const out = css.replace(
             /((?:-webkit-)?backdrop-filter\s*:\s*)([^;{}]+)/gi,
             (fullMatch, prefix, valuePart) => {
                 let val = valuePart;
-
-                // 移动端优化开启时，移除附加的 saturate(...) 滤镜减少 GPU 合成通道
                 if (state.settings.enableMobileOpt) {
                     val = val.replace(/\s+saturate\([^)]*\)/gi, '');
                 }
 
-                // 将 blur(<expr>) 改写为 blur(calc((<expr>) * var(--sttb-blur-scale, 1)))
-                // 支持嵌套括号（例如 blur(var(--ca-blur)) 或 blur(calc(...))）
                 let result = '';
                 let i = 0;
                 const lower = val.toLowerCase();
@@ -361,7 +378,7 @@
                     }
                     result += val.slice(i, idx);
                     let depth = 0;
-                    let j = idx + 4; // 指向 '('
+                    let j = idx + 4;
                     for (; j < val.length; j++) {
                         if (val[j] === '(') depth++;
                         else if (val[j] === ')') {
@@ -371,7 +388,6 @@
                     }
                     const inner = val.slice(idx + 5, j).trim();
                     if (inner && inner !== '0' && inner !== '0px') {
-                        // 如果里面已经是 calc(...)，直接去掉外层 calc 关键词套一层乘法
                         const expr = /^calc\(/i.test(inner) ? inner.slice(4) : `(${inner})`;
                         result += `blur(calc(${expr} * var(--sttb-blur-scale, 1)))`;
                         count++;
@@ -408,7 +424,6 @@
                 return 'body.sttb-drawer-open';
             });
 
-            // 解除阻止高楼层离屏虚拟化的强制声明
             css = css.replace(/content-visibility\s*:\s*visible\s*!important\s*;?/gi, '');
         }
 
@@ -441,7 +456,6 @@
         }
     }
 
-    // 实时更新毛玻璃滑块（无需重新编译 CSS，拖动即生效）
     function applyBlurScale() {
         const pct = Math.max(0, Math.min(100, Number(state.settings.blurScalePercent) || 0));
         const scale = (pct / 100).toFixed(2);
@@ -622,9 +636,10 @@
             injectThemeCSS(theme.custom_css);
             setTimeout(() => {
                 setNativeStyleSuspended(true);
+                applyThemeParamsToST(theme.meta);
                 refreshChatOptimization();
                 updatePanelStatus();
-            }, 100);
+            }, 150);
         } else {
             removeInjectedCSS();
             clearThemeVarsAndRestoreSnapshot();
@@ -682,7 +697,7 @@
             saveSettings();
             await applyActiveTheme();
             renderThemeList();
-            notify(`已成功导入 ${successCount} 套美化并自动启用，原生 CSS 框无需任何操作！`, 'success');
+            notify(`已成功导入 ${successCount} 套美化，全界面配色与样式已自动同步！`, 'success');
         }
     }
 
@@ -700,7 +715,7 @@
     }
 
     // =========================================================================
-    // 7. 构建美化盒子 v2.0 面板
+    // 7. 构建美化盒子 v2.0.1 面板
     // =========================================================================
     function getBlurLabel(pct) {
         if (pct === 0) return '0%（柔光无模糊·极速满帧）';
@@ -719,7 +734,7 @@
             badgeEl.textContent = '独立运行中';
             statusEl.innerHTML =
                 `当前美化：<strong>${theme.name}</strong>（${theme.sizeKB} KB）<br>` +
-                `原生 CSS 已自动静默隔离 ｜ 离屏休眠：<strong>${state.sleepingCount}</strong>/${state.totalMesCount} 层`;
+                `全界面配色已同步 ｜ 离屏休眠：<strong>${state.sleepingCount}</strong>/${state.totalMesCount} 层`;
         } else {
             badgeEl.textContent = '待机中';
             statusEl.innerHTML =
@@ -788,7 +803,7 @@
         const html = `
         <div id="sttb_settings_panel" class="inline-drawer">
             <div class="inline-drawer-toggle inline-drawer-header">
-                <b>美化盒子 (Theme Box v2.0)</b>
+                <b>美化盒子 (Theme Box v2.0.1)</b>
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
@@ -838,7 +853,7 @@
                     <div id="sttb_theme_list" class="sttb-theme-list"></div>
 
                     <div class="sttb-hint">
-                        所有导入的美化仅保存在你当前设备的本地浏览器里，不会上传网络，也不碰酒馆原生的「自定义 CSS」框。手机卡顿时把上方毛玻璃滑块往左拉即可立刻丝滑。
+                        v2.0.1 已修复全界面配色变量优先级问题，预设、世界书、背景与角色卡界面的文字和底色都会 100% 同步还原。
                     </div>
                 </div>
             </div>
@@ -847,7 +862,6 @@
 
         container.insertAdjacentHTML('beforeend', html);
 
-        // 导入按钮
         const fileInput = document.getElementById('sttb_file_input');
         document.getElementById('sttb_btn_import_json').addEventListener('click', () => fileInput.click());
         fileInput.addEventListener('change', (e) => {
@@ -857,7 +871,6 @@
             fileInput.value = '';
         });
 
-        // 毛玻璃滑块（实时拖动即时生效）
         const blurSlider = document.getElementById('sttb_blur_slider');
         const blurVal = document.getElementById('sttb_blur_val');
         blurSlider.value = state.settings.blurScalePercent;
@@ -871,7 +884,6 @@
         });
         blurSlider.addEventListener('change', () => saveSettings());
 
-        // 细分开关
         const chkSleep = document.getElementById('sttb_chk_sleep');
         const chkMobileOpt = document.getElementById('sttb_chk_mobile_opt');
         const chkSyncParams = document.getElementById('sttb_chk_sync_params');
@@ -900,9 +912,6 @@
         updatePanelStatus();
     }
 
-    // =========================================================================
-    // 8. 初始化入口
-    // =========================================================================
     async function init() {
         loadSettings();
         try {

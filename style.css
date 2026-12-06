@@ -1,28 +1,9 @@
 /* ==========================================================================
-   美化盒子 (Theme Box) v3.2.0
-   修复：
-   1. 彻底修复分类文件夹被压扁裁切、无法完整展开与无法下拉的问题
-   2. 移除滚动时切换 body 类名造成的全页重算卡顿
-   3. 新增 HTML / JS 独立一键停止与运行状态栏样式
+   美化盒子 (Theme Box) v4.0.0 - 重量美化与图文美化专属减重引擎
+   精简纯净版：已彻底移除 JS / HTML 运行时，专注 CSS 与图文性能
    ========================================================================== */
 
-:root {
-    --sttb-blur-scale: 1;
-}
-
-/* --- 1. 独立 HTML 挂件容器 --- */
-#sttb-theme-html-root {
-    position: fixed;
-    inset: 0;
-    pointer-events: none;
-    z-index: 40;
-}
-
-#sttb-theme-html-root > * {
-    pointer-events: auto;
-}
-
-/* --- 2. 高楼层离屏真休眠 --- */
+/* --- 1. 高楼层离屏真休眠（仅对屏幕外历史楼层生效，屏内 100% 原样） --- */
 #chat .mes.sttb-offscreen {
     content-visibility: hidden !important;
     contain: strict !important;
@@ -37,29 +18,13 @@
     transition: none !important;
 }
 
-/* --- 3. 毛玻璃滑块归零 --- */
-body.sttb-blur-zero #chat .mes,
-body.sttb-blur-zero #chat .mes :is(.swipe_left, .swipe_right),
-body.sttb-blur-zero #top-bar,
-body.sttb-blur-zero #nonQRFormItems,
-body.sttb-blur-zero .drawer-content,
-body.sttb-blur-zero #options,
-body.sttb-blur-zero #extensionsMenu,
-body.sttb-blur-zero .popup,
-body.sttb-blur-zero input[type="checkbox"] {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-}
-
-/* --- 4. 移动端流畅度底层优化（去除滚动时 body 类名切换，杜绝滑动卡顿） --- */
+/* --- 2. 图文美化防闪烁与流畅滑动底层优化 --- */
 body.sttb-mobile-opt #bg1 {
     background-attachment: scroll !important;
     transform: translateZ(0);
 }
 
 body.sttb-mobile-opt #chat {
-    mask: none !important;
-    -webkit-mask: none !important;
     overscroll-behavior-y: contain;
     -webkit-overflow-scrolling: touch;
 }
@@ -68,7 +33,7 @@ body.sttb-mobile-opt.sttb-generating #chat .mes:not(.last_mes) {
     contain: layout style !important;
 }
 
-/* --- 5. 美化盒子 v3.2 面板样式 --- */
+/* --- 3. 美化盒子 v4.0 面板样式 --- */
 #sttb_settings_panel {
     margin: 6px 0;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
@@ -83,11 +48,11 @@ body.sttb-mobile-opt.sttb-generating #chat .mes:not(.last_mes) {
     color: var(--SmartThemeBodyColor, inherit);
 }
 
-/* 状态总览 + 独立停止控制条 */
+/* 顶部运行状态卡 */
 .sttb-status-card {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 5px;
     padding: 9px 11px;
     border-radius: 10px;
     background: rgba(128, 128, 128, 0.1);
@@ -115,28 +80,7 @@ body.sttb-mobile-opt.sttb-generating #chat .mes:not(.last_mes) {
     flex-shrink: 0;
 }
 
-.sttb-runtime-controls {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-    padding-top: 6px;
-    border-top: 1px dashed rgba(128, 128, 128, 0.24);
-}
-
-.sttb-runtime-controls .menu_button {
-    flex: 1 1 90px;
-    justify-content: center;
-    font-size: 11px !important;
-    padding: 4px 8px !important;
-    min-height: 25px !important;
-    white-space: nowrap !important;
-}
-
-.sttb-runtime-controls .menu_button.sttb-btn-danger {
-    border-color: rgba(190, 75, 65, 0.55) !important;
-}
-
-/* 顶部三大分区页签 */
+/* 三大分框导航 */
 .sttb-nav-tabs {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -282,7 +226,7 @@ body.sttb-mobile-opt.sttb-generating #chat .mes:not(.last_mes) {
     background: rgba(128, 128, 128, 0.2);
 }
 
-/* 分类文件夹手风琴（彻底移除 max-height 限制与 flex 压缩，随外层抽屉自然滚动） */
+/* 分类文件夹手风琴（无高度限制，随抽屉自然丝滑下拉） */
 .sttb-folder-list {
     display: flex;
     flex-direction: column;
@@ -376,7 +320,7 @@ body.sttb-mobile-opt.sttb-generating #chat .mes:not(.last_mes) {
     display: block !important;
 }
 
-/* 文件夹内双列网格 / 单列列表 */
+/* 文件夹内双列卡片 / 单列列表 */
 .sttb-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -387,7 +331,6 @@ body.sttb-mobile-opt.sttb-generating #chat .mes:not(.last_mes) {
     grid-template-columns: 1fr;
 }
 
-/* 美化卡片 */
 .sttb-theme-card {
     display: flex;
     flex-direction: column;
@@ -414,34 +357,12 @@ body.sttb-mobile-opt.sttb-generating #chat .mes:not(.last_mes) {
     min-width: 0;
 }
 
-.sttb-card-title-row {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    min-width: 0;
-}
-
 .sttb-theme-name {
     font-weight: 700;
     font-size: 12px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-}
-
-.sttb-tag {
-    display: inline-flex;
-    align-items: center;
-    padding: 0px 4px;
-    border-radius: 4px;
-    font-size: 9px;
-    font-weight: 700;
-    background: rgba(128, 128, 128, 0.22);
-    flex-shrink: 0;
-}
-
-.sttb-tag.js {
-    background: rgba(180, 120, 40, 0.24);
 }
 
 .sttb-theme-sub {
@@ -486,7 +407,7 @@ body.sttb-mobile-opt.sttb-generating #chat .mes:not(.last_mes) {
     display: grid;
 }
 
-/* 毛玻璃滑块区域 */
+/* 加速与毛玻璃滑块区 */
 .sttb-slider-box {
     padding: 9px 10px;
     border-radius: 9px;
@@ -534,7 +455,39 @@ body.sttb-mobile-opt.sttb-generating #chat .mes:not(.last_mes) {
     cursor: pointer;
 }
 
-/* 代码修改与创作区 */
+/* 自定义与改码区 */
+.sttb-sub-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.sttb-sub-tab {
+    padding: 6px 4px !important;
+    font-size: 11.5px !important;
+    border-radius: 8px !important;
+    justify-content: center;
+    text-align: center;
+    opacity: 0.72;
+    white-space: nowrap !important;
+}
+
+.sttb-sub-tab.active {
+    opacity: 1;
+    font-weight: 700;
+    box-shadow: 0 0 0 1.3px currentColor !important;
+}
+
+.sttb-sub-pane {
+    display: none;
+    flex-direction: column;
+    gap: 9px;
+}
+
+.sttb-sub-pane.active {
+    display: flex;
+}
+
 .sttb-editor-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -549,48 +502,78 @@ body.sttb-mobile-opt.sttb-generating #chat .mes:not(.last_mes) {
     box-sizing: border-box !important;
 }
 
-.sttb-code-tabs {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 5px;
-}
-
-.sttb-code-tab {
-    padding: 5px 4px !important;
-    font-size: 11.5px !important;
-    border-radius: 7px !important;
-    justify-content: center;
-    text-align: center;
-    opacity: 0.72;
-    white-space: nowrap !important;
-}
-
-.sttb-code-tab.active {
-    opacity: 1;
+/* 可视化自定义变量列表 */
+.sttb-var-group-title {
+    font-size: 11px;
     font-weight: 700;
-    box-shadow: 0 0 0 1.3px currentColor !important;
+    opacity: 0.75;
+    margin-top: 4px;
+    padding-bottom: 3px;
+    border-bottom: 1px dashed rgba(128, 128, 128, 0.22);
 }
 
-.sttb-code-tools {
+.sttb-var-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+
+.sttb-var-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: rgba(128, 128, 128, 0.07);
+    border: 1px solid rgba(128, 128, 128, 0.16);
+}
+
+.sttb-var-label {
     display: flex;
     align-items: center;
-    gap: 5px;
-    flex-wrap: wrap;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 600;
 }
 
-.sttb-code-tools .menu_button {
-    flex: 1 1 auto;
-    justify-content: center;
-    font-size: 11px !important;
-    padding: 4px 8px !important;
-    min-height: 25px !important;
-    white-space: nowrap !important;
+.sttb-var-input-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.sttb-var-input-row input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    font-size: 11.5px !important;
+    min-height: 26px !important;
+    padding: 3px 8px !important;
+}
+
+.sttb-var-input-row input[type="color"] {
+    width: 30px !important;
+    height: 26px !important;
+    padding: 1px !important;
+    border-radius: 6px !important;
+    border: 1px solid rgba(128, 128, 128, 0.3) !important;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.sttb-var-thumb {
+    width: 28px;
+    height: 28px;
+    border-radius: 5px;
+    object-fit: cover;
+    border: 1px solid rgba(128, 128, 128, 0.25);
+    flex-shrink: 0;
+    background: rgba(128, 128, 128, 0.12);
 }
 
 .sttb-code-textarea {
     width: 100% !important;
-    min-height: 200px !important;
-    max-height: 44dvh !important;
+    min-height: 220px !important;
+    max-height: 46dvh !important;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
     font-size: 11.5px !important;
     line-height: 1.5 !important;

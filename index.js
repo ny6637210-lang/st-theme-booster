@@ -1,14 +1,23 @@
 /**
- * 美化盒子 (Theme Box) v3.1.0
+ * 美化盒子 (Theme Box) v3.2.0
  *
- * v3.1.0 升级内容：
- * 1. 「改代码 / 创作」区全面支持文件导入：CSS / HTML / JS 均可直接从手机或电脑选文件导入
- *    （支持 .css / .html / .htm / .js / .txt / .json），不再需要费力全选复制粘贴。
- * 2. 「美化库」升级为【分类文件夹折叠 + 双列卡片网格】：
- *    - 支持按「风格分类」（古风 / 现代 / 港风 / 极简 / 暗黑 / 日系 / 未分类 + 自定义新建分类）
- *      或按「作者分类」自动分组，点开分类文件夹再展开里面的美化。
- *    - 导入 JSON 时自动识别作者（如首行 @作者）与风格关键词，也可导入前指定目标分类。
- *    - 支持搜索定位、双列卡片/单列列表切换、一键移动分类与修改作者名。
+ * v3.2.0 重点修复：
+ * 1. 【JS/HTML 真正可停止 + 独立停止按钮】：
+ *    - 在顶部状态栏与代码编辑区新增「停止/启用 JS」「停止/启用 HTML」独立按钮；
+ *      点「清空当前框」清空 JS 或 HTML 时立即同步停止并保存，不再残留运行。
+ *    - 升级 JS 强力沙盒追踪器：自动拦截脚本里直接调用的 setInterval / setTimeout /
+ *      requestAnimationFrame / MutationObserver、启动期注册的 window/document 事件监听、
+ *      以及脚本动态插入 document.body / document.head 的节点（如弹窗、雪花画布、动态 style）。
+ *      点击「停止 JS」或切换主题时一键全部销毁！
+ * 2. 【修复下拉文字时 JS 效果卡顿】：
+ *    - 移除滚动时切换 body.sttb-scrolling 类名（避免全页样式重算）。
+ *    - 强制把主题 JS 注册的 scroll / touchstart / touchmove 监听升级为 passive: true，不阻塞滚动线程。
+ *    - 新增「滚动时智能暂停 JS 动画（防下拉卡顿）」开关（默认开启）：滑动聊天文字期间自动暂停
+ *      主题 JS 的 requestAnimationFrame / 定时刷新，手指停下 140ms 后无缝恢复。
+ *    - 离屏休眠统计改为仅在扩展面板可见时更新，不再在每次滑动时读写 DOM。
+ * 3. 【修复分类美化库无法完整展开与无法下拉】：
+ *    - 移除 .sttb-folder-list 的 max-height 嵌套滚动与 flex 压缩，所有分类文件夹完整展开、
+ *      随酒馆扩展抽屉自然丝滑下拉。
  */
 (function () {
     'use strict';
@@ -50,17 +59,19 @@
 
     const DEFAULT_SETTINGS = {
         activeThemeId: null,
-        activeTab: 'library',        // 'library' | 'perf' | 'editor'
-        groupBy: 'category',         // 'category' | 'author'
-        viewLayout: 'grid',          // 'grid' | 'list'
-        customCategories: [],        // 用户自定义的额外分类
-        openFolders: {},             // 记录展开的文件夹 key
-        importTargetCategory: '__auto__', // 导入时的默认目标分类
+        activeTab: 'library',
+        groupBy: 'category',
+        viewLayout: 'grid',
+        customCategories: [],
+        openFolders: {},
+        importTargetCategory: '__auto__',
         blurScalePercent: 50,
         enableOffscreenSleep: true,
         enableMobileOpt: true,
+        pauseJsOnScroll: true,       // 下拉聊天时暂停主题 JS 动画，防掉帧卡顿
         syncThemeParams: true,
-        allowThemeJS: true,
+        allowThemeHTML: true,        // 独立 HTML 挂件开关
+        allowThemeJS: true,          // 独立 JS 脚本开关
         trustedJsIds: {},
         nativeSnapshot: null,
         nativeInlineVars: null,
@@ -74,13 +85,16 @@
         observer: null,
         chatMutationObserver: null,
         nativeStyleObserver: null,
-        scrollTimer: null,
+        isScrollingChat: false,
+        scrollResumeTimer: null,
+        statusRafId: 0,
         rewrittenHasCount: 0,
         scaledBlurCount: 0,
         sleepingCount: 0,
         totalMesCount: 0,
-        jsCleanups: [],
-        jsRunningThemeId: null,
+        // 当前运行的 JS 会话（支持强力销毁）
+        activeJsSession: null,
+        htmlActiveThemeId: null,
         editingThemeId: null,
         editorCodeTab: 'css',
         editorDraft: { name: '', category: '未分类', author: '', css: '', html: '', js: '' },
@@ -106,9 +120,7 @@
     function loadSettings() {
         try {
             const raw = localStorage.getItem(EXT_KEY) || localStorage.getItem(LEGACY_EXT_KEY);
-            if (raw) {
-                state.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
-            }
+            if (raw) state.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
         } catch (e) {
             state.settings = { ...DEFAULT_SETTINGS };
         }
@@ -117,25 +129,19 @@
     }
 
     function saveSettings() {
-        try {
-            localStorage.setItem(EXT_KEY, JSON.stringify(state.settings));
-        } catch (e) {}
+        try { localStorage.setItem(EXT_KEY, JSON.stringify(state.settings)); } catch (e) {}
     }
 
     function calcSizeKB(css, html, js) {
-        const bytes = new Blob([css || '', html || '', js || '']).size;
-        return (bytes / 1024).toFixed(1);
+        return (new Blob([css || '', html || '', js || '']).size / 1024).toFixed(1);
     }
 
     function getAllCategories() {
         const set = new Set([...DEFAULT_CATEGORIES, ...(state.settings.customCategories || [])]);
-        state.themes.forEach((t) => {
-            if (t.category && t.category.trim()) set.add(t.category.trim());
-        });
+        state.themes.forEach((t) => { if (t.category && t.category.trim()) set.add(t.category.trim()); });
         return Array.from(set);
     }
 
-    // 导入时智能猜测风格与作者（猜不到则归入未分类/未署名，随时可改）
     function guessCategoryFromName(name) {
         const s = (name || '').toLowerCase();
         if (/古风|竹影|水墨|青花|国风|汉服|仙侠|青瓷|茶棕/.test(s)) return '古风';
@@ -148,13 +154,9 @@
     }
 
     function guessAuthorFromJsonAndCss(json, css) {
-        if (json && typeof json.author === 'string' && json.author.trim()) {
-            return json.author.trim();
-        }
-        const head = (css || '').slice(0, 260);
-        const m = head.match(/@([^\s*\/,，。；;｜|]+)/);
-        if (m && m[1]) return m[1].trim();
-        return '';
+        if (json && typeof json.author === 'string' && json.author.trim()) return json.author.trim();
+        const m = (css || '').slice(0, 260).match(/@([^\s*\/,，。；;｜|]+)/);
+        return m && m[1] ? m[1].trim() : '';
     }
 
     // =========================================================================
@@ -216,7 +218,7 @@
     }
 
     // =========================================================================
-    // 2. HTML 挂件层 & JS 托管沙盒
+    // 2. HTML 挂件层（支持独立停止/启用）
     // =========================================================================
     function getOrCreateHtmlRoot() {
         let root = document.getElementById(HTML_ROOT_ID);
@@ -231,24 +233,65 @@
     function clearThemeHTML() {
         const root = document.getElementById(HTML_ROOT_ID);
         if (root) root.remove();
+        state.htmlActiveThemeId = null;
     }
 
-    function mountThemeHTML(htmlStr) {
+    function mountThemeHTML(theme) {
         clearThemeHTML();
-        if (!htmlStr || !htmlStr.trim()) return null;
+        if (!theme || !theme.custom_html || !theme.custom_html.trim()) return null;
+        if (!state.settings.allowThemeHTML) return null;
         const root = getOrCreateHtmlRoot();
-        root.innerHTML = htmlStr;
+        root.innerHTML = theme.custom_html;
+        state.htmlActiveThemeId = theme.id;
         return root;
     }
 
+    // =========================================================================
+    // 3. 强力 JS 托管沙盒（自动拦截原生定时器/rAF/Observer/事件/动态 DOM 节点）
+    // =========================================================================
     function cleanupThemeJS() {
-        if (state.jsCleanups.length) {
-            for (let i = state.jsCleanups.length - 1; i >= 0; i--) {
-                try { state.jsCleanups[i](); } catch (e) {}
-            }
-            state.jsCleanups = [];
+        const session = state.activeJsSession;
+        if (!session) return;
+        session.alive = false;
+
+        // 1) 取消所有追踪到的定时器与动画帧
+        session.intervals.forEach((id) => { try { window.clearInterval(id); } catch (e) {} });
+        session.timeouts.forEach((id) => { try { window.clearTimeout(id); } catch (e) {} });
+        session.rafs.forEach((id) => { try { window.cancelAnimationFrame(id); } catch (e) {} });
+        session.pendingScrollRafs.length = 0;
+
+        // 2) 断开所有追踪到的 MutationObserver
+        session.observers.forEach((obs) => { try { obs.disconnect(); } catch (e) {} });
+
+        // 3) 移除所有追踪到的事件监听与自定义清理函数
+        for (let i = session.cleanups.length - 1; i >= 0; i--) {
+            try { session.cleanups[i](); } catch (e) {}
         }
-        state.jsRunningThemeId = null;
+
+        // 4) 移除脚本启动期间往 body/head 动态注入的独立节点（例如特效 canvas / 悬浮 div / style）
+        session.injectedNodes.forEach((node) => {
+            try {
+                if (node && node.parentNode && node.id !== HTML_ROOT_ID && node.id !== STYLE_LINK_ID && node.id !== VARS_STYLE_ID) {
+                    node.remove();
+                }
+            } catch (e) {}
+        });
+
+        state.activeJsSession = null;
+    }
+
+    function resumePausedScrollRafs() {
+        const session = state.activeJsSession;
+        if (!session || !session.alive || !session.pendingScrollRafs.length) return;
+        const queue = session.pendingScrollRafs.splice(0);
+        queue.forEach((cb) => {
+            if (!session.alive) return;
+            const id = window.requestAnimationFrame((ts) => {
+                session.rafs.delete(id);
+                if (session.alive) cb(ts);
+            });
+            session.rafs.add(id);
+        });
     }
 
     function runThemeJS(theme, htmlRoot) {
@@ -268,44 +311,137 @@
             saveSettings();
         }
 
-        const cleanups = state.jsCleanups;
+        const session = {
+            themeId: theme.id,
+            alive: true,
+            intervals: new Set(),
+            timeouts: new Set(),
+            rafs: new Set(),
+            pendingScrollRafs: [],
+            observers: new Set(),
+            cleanups: [],
+            injectedNodes: new Set(),
+        };
+        state.activeJsSession = session;
+
+        // 追踪版全局函数（自动接管脚本里直接写的 setInterval / setTimeout / rAF / MutationObserver）
+        const trackedSetInterval = (fn, ms, ...args) => {
+            if (!session.alive) return 0;
+            const wrapped = () => {
+                if (!session.alive) return;
+                if (state.isScrollingChat && state.settings.pauseJsOnScroll) return;
+                if (typeof fn === 'function') fn(...args);
+            };
+            const id = window.setInterval(wrapped, ms);
+            session.intervals.add(id);
+            return id;
+        };
+        const trackedClearInterval = (id) => {
+            session.intervals.delete(id);
+            window.clearInterval(id);
+        };
+        const trackedSetTimeout = (fn, ms, ...args) => {
+            if (!session.alive) return 0;
+            const id = window.setTimeout(() => {
+                session.timeouts.delete(id);
+                if (!session.alive) return;
+                if (typeof fn === 'function') fn(...args);
+            }, ms);
+            session.timeouts.add(id);
+            return id;
+        };
+        const trackedClearTimeout = (id) => {
+            session.timeouts.delete(id);
+            window.clearTimeout(id);
+        };
+        const trackedRAF = (cb) => {
+            if (!session.alive || typeof cb !== 'function') return 0;
+            // 滑动聊天期间自动挂起动画帧，防止手机端下拉文字卡顿
+            if (state.isScrollingChat && state.settings.pauseJsOnScroll) {
+                session.pendingScrollRafs.push(cb);
+                return 0;
+            }
+            const id = window.requestAnimationFrame((ts) => {
+                session.rafs.delete(id);
+                if (!session.alive) return;
+                if (state.isScrollingChat && state.settings.pauseJsOnScroll) {
+                    session.pendingScrollRafs.push(cb);
+                    return;
+                }
+                cb(ts);
+            });
+            session.rafs.add(id);
+            return id;
+        };
+        const trackedCancelRAF = (id) => {
+            session.rafs.delete(id);
+            window.cancelAnimationFrame(id);
+        };
+
+        class TrackedMutationObserver extends window.MutationObserver {
+            constructor(cb) {
+                super((mutations, obs) => {
+                    if (!session.alive) {
+                        obs.disconnect();
+                        return;
+                    }
+                    cb(mutations, obs);
+                });
+                session.observers.add(this);
+            }
+            disconnect() {
+                session.observers.delete(this);
+                super.disconnect();
+            }
+        }
+
+        // 同步执行期间临时监听 window/document 事件注册与 body/head 新增节点
+        const origWinAdd = window.addEventListener;
+        const origDocAdd = document.addEventListener;
+        const bodyBefore = new Set(Array.from(document.body.children));
+        const headBefore = new Set(Array.from(document.head.children));
+
+        const wrapAddListener = (target, origFn) => function (type, listener, options) {
+            let finalOpts = options;
+            // 强制将 scroll / touchstart / touchmove 升级为 passive: true，防止阻塞移动端滑动
+            if (type === 'scroll' || type === 'touchstart' || type === 'touchmove' || type === 'wheel') {
+                if (typeof options === 'boolean') finalOpts = { capture: options, passive: true };
+                else if (options && typeof options === 'object') finalOpts = { ...options, passive: true };
+                else finalOpts = { passive: true };
+            }
+            origFn.call(target, type, listener, finalOpts);
+            session.cleanups.push(() => target.removeEventListener(type, listener, finalOpts));
+        };
+
         const boxApi = {
             theme: { id: theme.id, name: theme.name, category: theme.category, author: theme.author },
             htmlRoot: htmlRoot || document.getElementById(HTML_ROOT_ID),
             getContext: getSTContext,
-            onCleanup(fn) { if (typeof fn === 'function') cleanups.push(fn); },
-            setInterval(fn, ms) {
-                const id = window.setInterval(fn, ms);
-                cleanups.push(() => window.clearInterval(id));
-                return id;
-            },
-            setTimeout(fn, ms) {
-                const id = window.setTimeout(fn, ms);
-                cleanups.push(() => window.clearTimeout(id));
-                return id;
-            },
+            onCleanup(fn) { if (typeof fn === 'function') session.cleanups.push(fn); },
+            setInterval: trackedSetInterval,
+            clearInterval: trackedClearInterval,
+            setTimeout: trackedSetTimeout,
+            clearTimeout: trackedClearTimeout,
+            requestAnimationFrame: trackedRAF,
+            cancelAnimationFrame: trackedCancelRAF,
             addEventListener(target, type, listener, options) {
                 if (!target || !target.addEventListener) return;
                 target.addEventListener(type, listener, options);
-                cleanups.push(() => target.removeEventListener(type, listener, options));
+                session.cleanups.push(() => target.removeEventListener(type, listener, options));
             },
             observe(target, callback, options) {
                 if (!target) return null;
-                const obs = new MutationObserver(callback);
+                const obs = new TrackedMutationObserver(callback);
                 obs.observe(target, options || { childList: true, subtree: true });
-                cleanups.push(() => obs.disconnect());
                 return obs;
             },
             onSTEvent(eventName, handler) {
                 const ctx = getSTContext();
                 if (ctx && ctx.eventSource && typeof ctx.eventSource.on === 'function') {
                     ctx.eventSource.on(eventName, handler);
-                    cleanups.push(() => {
-                        if (typeof ctx.eventSource.removeListener === 'function') {
-                            ctx.eventSource.removeListener(eventName, handler);
-                        } else if (typeof ctx.eventSource.off === 'function') {
-                            ctx.eventSource.off(eventName, handler);
-                        }
+                    session.cleanups.push(() => {
+                        if (typeof ctx.eventSource.removeListener === 'function') ctx.eventSource.removeListener(eventName, handler);
+                        else if (typeof ctx.eventSource.off === 'function') ctx.eventSource.off(eventName, handler);
                     });
                 }
             },
@@ -313,18 +449,45 @@
         };
 
         try {
-            const runner = new Function('box', 'jQuery', '$', `"use strict";\n${theme.custom_js}`);
-            const ret = runner(boxApi, window.jQuery, window.jQuery || window.$);
-            if (typeof ret === 'function') cleanups.push(ret);
-            state.jsRunningThemeId = theme.id;
+            window.addEventListener = wrapAddListener(window, origWinAdd);
+            document.addEventListener = wrapAddListener(document, origDocAdd);
+
+            const runner = new Function(
+                'box', 'jQuery', '$',
+                'setInterval', 'clearInterval',
+                'setTimeout', 'clearTimeout',
+                'requestAnimationFrame', 'cancelAnimationFrame',
+                'MutationObserver',
+                `"use strict";\n${theme.custom_js}`
+            );
+
+            const ret = runner(
+                boxApi, window.jQuery, window.jQuery || window.$,
+                trackedSetInterval, trackedClearInterval,
+                trackedSetTimeout, trackedClearTimeout,
+                trackedRAF, trackedCancelRAF,
+                TrackedMutationObserver
+            );
+            if (typeof ret === 'function') session.cleanups.push(ret);
         } catch (err) {
             console.error(`[ThemeBox] 运行《${theme.name}》JS 报错:`, err);
             notify(`《${theme.name}》的 JS 脚本运行出错：${err.message}`, 'error');
+        } finally {
+            window.addEventListener = origWinAdd;
+            document.addEventListener = origDocAdd;
+
+            // 记录脚本启动期间直接插入 body 和 head 的新节点，停止时一起清理
+            Array.from(document.body.children).forEach((el) => {
+                if (!bodyBefore.has(el)) session.injectedNodes.add(el);
+            });
+            Array.from(document.head.children).forEach((el) => {
+                if (!headBefore.has(el)) session.injectedNodes.add(el);
+            });
         }
     }
 
     // =========================================================================
-    // 3. 原生样式隔离 & 全界面配色同步
+    // 4. 原生样式隔离 & 全界面配色同步
     // =========================================================================
     function setNativeStyleSuspended(suspended) {
         const nativeStyle = document.getElementById('custom-style');
@@ -374,9 +537,7 @@
 
         if (!state.settings.nativeInlineVars) {
             const inlineSnap = {};
-            Object.keys(vars).forEach((k) => {
-                inlineSnap[k] = root.style.getPropertyValue(k);
-            });
+            Object.keys(vars).forEach((k) => { inlineSnap[k] = root.style.getPropertyValue(k); });
             state.settings.nativeInlineVars = inlineSnap;
             saveSettings();
         }
@@ -450,7 +611,7 @@
     }
 
     // =========================================================================
-    // 4. CSS 编译器
+    // 5. CSS 编译器
     // =========================================================================
     function scaleBackdropBlurInCSS(css) {
         let count = 0;
@@ -494,7 +655,6 @@
     function compileCSS(rawCss) {
         let css = rawCss || '';
         let rewriteCount = 0;
-
         if (state.settings.enableMobileOpt) {
             const genPatterns = [
                 /body:has\(\s*#send_but\[style\*=["']display:\s*none["']\]\s*\)/gi,
@@ -509,10 +669,8 @@
             });
             css = css.replace(/content-visibility\s*:\s*visible\s*!important\s*;?/gi, '');
         }
-
         state.rewrittenHasCount = rewriteCount;
-        css = scaleBackdropBlurInCSS(css);
-        return css;
+        return scaleBackdropBlurInCSS(css);
     }
 
     function injectThemeCSS(rawCss) {
@@ -545,7 +703,7 @@
     }
 
     // =========================================================================
-    // 5. 状态监听 & 高楼层离屏真休眠
+    // 6. 状态监听 & 高楼层离屏真休眠（仅在面板可见时刷新 UI，零滑动开销）
     // =========================================================================
     function syncGeneratingState() {
         const sendBut = document.getElementById('send_but');
@@ -558,6 +716,7 @@
     function syncDrawerState() {
         const hasOpen = Boolean(document.querySelector('#top-settings-holder .drawer-icon.openIcon'));
         document.body.classList.toggle('sttb-drawer-open', hasOpen);
+        if (hasOpen) scheduleStatusUpdate();
     }
 
     function setupStateWatchers() {
@@ -581,7 +740,7 @@
             if (event_types.GENERATION_ENDED) eventSource.on(event_types.GENERATION_ENDED, () => document.body.classList.remove('sttb-generating'));
             if (event_types.CHAT_CHANGED) {
                 eventSource.on(event_types.CHAT_CHANGED, () => {
-                    setTimeout(() => { refreshChatOptimization(); updatePanelStatus(); }, 200);
+                    setTimeout(() => { refreshChatOptimization(); scheduleStatusUpdate(); }, 200);
                 });
             }
         }
@@ -608,11 +767,23 @@
         }
     }
 
-    function recountSleepStats() {
-        const chat = document.getElementById('chat');
-        if (!chat) return;
-        state.totalMesCount = chat.querySelectorAll('.mes').length;
-        state.sleepingCount = chat.querySelectorAll('.mes.sttb-offscreen').length;
+    function isPanelVisible() {
+        const panel = document.getElementById('sttb_settings_panel');
+        return Boolean(panel && panel.offsetParent !== null);
+    }
+
+    function scheduleStatusUpdate() {
+        if (state.statusRafId) return;
+        state.statusRafId = window.requestAnimationFrame(() => {
+            state.statusRafId = 0;
+            if (!isPanelVisible()) return;
+            const chat = document.getElementById('chat');
+            if (chat) {
+                state.totalMesCount = chat.querySelectorAll('.mes').length;
+                state.sleepingCount = chat.querySelectorAll('.mes.sttb-offscreen').length;
+            }
+            updatePanelStatus();
+        });
     }
 
     function teardownOffscreenObserver() {
@@ -623,7 +794,7 @@
 
     function setupOffscreenObserver() {
         teardownOffscreenObserver();
-        if (!state.settings.enableOffscreenSleep) { recountSleepStats(); updatePanelStatus(); return; }
+        if (!state.settings.enableOffscreenSleep) { scheduleStatusUpdate(); return; }
         const chat = document.getElementById('chat');
         if (!chat) return;
 
@@ -633,14 +804,22 @@
                     if (entry.isIntersecting) wakeMes(entry.target);
                     else sleepMes(entry.target);
                 }
-                recountSleepStats();
-                updatePanelStatus();
+                scheduleStatusUpdate();
             },
             { root: null, rootMargin: '650px 0px 650px 0px', threshold: 0 }
         );
         chat.querySelectorAll('.mes').forEach((mes) => state.observer.observe(mes));
-        recountSleepStats();
-        updatePanelStatus();
+        scheduleStatusUpdate();
+    }
+
+    function onChatScroll() {
+        // 仅记录滚动标志用于智能暂停主题 JS 动画，绝不修改 body class 触发全页重排
+        state.isScrollingChat = true;
+        clearTimeout(state.scrollResumeTimer);
+        state.scrollResumeTimer = setTimeout(() => {
+            state.isScrollingChat = false;
+            resumePausedScrollRafs();
+        }, 140);
     }
 
     function refreshChatOptimization() {
@@ -659,7 +838,7 @@
                     }
                 }
             }
-            if (added) { recountSleepStats(); updatePanelStatus(); }
+            if (added) scheduleStatusUpdate();
         });
         state.chatMutationObserver.observe(chat, { childList: true });
 
@@ -667,15 +846,8 @@
         chat.addEventListener('scroll', onChatScroll, { passive: true });
     }
 
-    function onChatScroll() {
-        if (!state.settings.enableMobileOpt) return;
-        document.body.classList.add('sttb-scrolling');
-        clearTimeout(state.scrollTimer);
-        state.scrollTimer = setTimeout(() => document.body.classList.remove('sttb-scrolling'), 150);
-    }
-
     // =========================================================================
-    // 6. 主题应用、导入、新建、分类修改与导出
+    // 7. 主题应用、导入、新建、分类修改与导出
     // =========================================================================
     async function applyActiveTheme() {
         document.body.classList.toggle('sttb-mobile-opt', Boolean(state.settings.enableMobileOpt));
@@ -688,7 +860,7 @@
             setNativeStyleSuspended(true);
             applyThemeParamsToST(theme.meta);
             injectThemeCSS(theme.custom_css);
-            const htmlRoot = mountThemeHTML(theme.custom_html);
+            const htmlRoot = mountThemeHTML(theme);
             runThemeJS(theme, htmlRoot);
 
             setTimeout(() => {
@@ -762,7 +934,6 @@
         if (successCount > 0 && lastImported) {
             state.themes = await dbGetAllThemes();
             state.settings.activeThemeId = lastImported.id;
-            // 自动展开刚刚导入的分类文件夹
             const folderKey = state.settings.groupBy === 'author'
                 ? `author:${lastImported.author || '未署名作者'}`
                 : `cat:${lastImported.category || '未分类'}`;
@@ -847,11 +1018,10 @@
     }
 
     // =========================================================================
-    // 7. 代码改写 / 创作区（新增直接导入 CSS / HTML / JS 文件功能）
+    // 8. 编辑器逻辑
     // =========================================================================
     function refreshCategorySelects() {
         const cats = getAllCategories();
-
         const importSel = document.getElementById('sttb_import_cat_select');
         if (importSel) {
             importSel.innerHTML = `<option value="__auto__">智能识别（按文件名/默认分类）</option>`;
@@ -925,6 +1095,7 @@
         const codeArea = document.getElementById('sttb_editor_textarea');
         const tipEl = document.getElementById('sttb_editor_tip');
         const importCodeBtn = document.getElementById('sttb_btn_import_code_file');
+        const stopCodeBtn = document.getElementById('sttb_btn_stop_current_code');
         if (!nameInput || !codeArea) return;
 
         nameInput.value = state.editorDraft.name;
@@ -935,20 +1106,24 @@
         const tabMeta = {
             css: {
                 btn: '导入 CSS 文件',
+                stopLabel: '清空 CSS',
                 tip: 'CSS 样式：类名与酒馆原生完全一致（如 #chat .mes / #top-bar / #send_form）。支持直接导入 .css / .txt / .json 文件。',
             },
             html: {
                 btn: '导入 HTML 文件',
-                tip: 'HTML 挂件：自动挂载至 #sttb-theme-html-root，停用或切换美化时自动清空。支持直接导入 .html / .htm / .txt 文件。',
+                stopLabel: state.htmlActiveThemeId ? '停止 HTML' : '启用 HTML',
+                tip: 'HTML 挂件：自动挂载至 #sttb-theme-html-root，点「停止 HTML」或「清空并停止」即可立刻卸载。',
             },
             js: {
                 btn: '导入 JS 文件',
-                tip: 'JS 脚本：内置 box.getContext()、box.htmlRoot、box.setInterval()、box.addEventListener()、box.onCleanup(fn)。支持直接导入 .js / .txt 文件。',
+                stopLabel: state.activeJsSession ? '停止 JS' : '运行 JS',
+                tip: 'JS 脚本：已自动拦截定时器、rAF、Observer 与动态节点，点「停止 JS」或「清空并停止」即刻销毁；下滑聊天时会自动暂停动画防卡顿。',
             },
         };
         const current = tabMeta[state.editorCodeTab] || tabMeta.css;
         if (tipEl) tipEl.textContent = current.tip;
         if (importCodeBtn) importCodeBtn.textContent = current.btn;
+        if (stopCodeBtn) stopCodeBtn.textContent = current.stopLabel;
 
         document.querySelectorAll('.sttb-code-tab').forEach((btn) => {
             btn.classList.toggle('active', btn.dataset.codeTab === state.editorCodeTab);
@@ -962,14 +1137,11 @@
             const tab = state.editorCodeTab;
             const ext = (file.name.split('.').pop() || '').toLowerCase();
 
-            // 如果用户选了 .json 文件，尝试自动提取对应字段
             if (ext === 'json') {
                 try {
                     const parsed = JSON.parse(text);
                     const keyMap = { css: 'custom_css', html: 'custom_html', js: 'custom_js' };
-                    if (typeof parsed[keyMap[tab]] === 'string') {
-                        text = parsed[keyMap[tab]];
-                    }
+                    if (typeof parsed[keyMap[tab]] === 'string') text = parsed[keyMap[tab]];
                 } catch (e) {}
             }
 
@@ -1019,7 +1191,7 @@
         notify(`已新建空白三合一美化《${name}》，可直接导入 CSS/HTML/JS 文件！`, 'success');
     }
 
-    async function saveEditorAndApply() {
+    async function saveEditorAndApply(silent = false) {
         if (!state.editingThemeId) {
             await createNewBlankTheme();
             return;
@@ -1063,11 +1235,63 @@
         refreshCategorySelects();
         renderLibraryFolders();
         syncEditorSelector(updated.id);
-        notify(`已保存并应用《${updated.name}》！`, 'success');
+        if (!silent) notify(`已保存并应用《${updated.name}》！`, 'success');
+    }
+
+    // 独立停止/启用 HTML 与 JS
+    function toggleRuntimeHTML() {
+        const theme = state.themes.find((t) => t.id === state.settings.activeThemeId);
+        if (state.htmlActiveThemeId) {
+            state.settings.allowThemeHTML = false;
+            saveSettings();
+            clearThemeHTML();
+            notify('已停止并卸载当前 HTML 挂件。', 'info');
+        } else {
+            state.settings.allowThemeHTML = true;
+            saveSettings();
+            if (theme && theme.custom_html && theme.custom_html.trim()) {
+                mountThemeHTML(theme);
+                notify('已重新启用当前 HTML 挂件。', 'success');
+            } else {
+                notify('当前美化没有 HTML 挂件代码。', 'info');
+            }
+        }
+        syncRuntimeCheckboxes();
+        updatePanelStatus();
+        renderEditorFields();
+    }
+
+    function toggleRuntimeJS() {
+        const theme = state.themes.find((t) => t.id === state.settings.activeThemeId);
+        if (state.activeJsSession) {
+            state.settings.allowThemeJS = false;
+            saveSettings();
+            cleanupThemeJS();
+            notify('已停止当前 JS 脚本并清理其定时器与节点。', 'info');
+        } else {
+            state.settings.allowThemeJS = true;
+            saveSettings();
+            if (theme && theme.custom_js && theme.custom_js.trim()) {
+                runThemeJS(theme, document.getElementById(HTML_ROOT_ID));
+                notify('已启动当前 JS 脚本。', 'success');
+            } else {
+                notify('当前美化没有 JS 脚本代码。', 'info');
+            }
+        }
+        syncRuntimeCheckboxes();
+        updatePanelStatus();
+        renderEditorFields();
+    }
+
+    function syncRuntimeCheckboxes() {
+        const chkHtml = document.getElementById('sttb_chk_allow_html');
+        const chkJs = document.getElementById('sttb_chk_allow_js');
+        if (chkHtml) chkHtml.checked = state.settings.allowThemeHTML;
+        if (chkJs) chkJs.checked = state.settings.allowThemeJS;
     }
 
     // =========================================================================
-    // 8. 渲染分类文件夹与双列卡片库
+    // 9. 渲染状态栏与分类文件夹
     // =========================================================================
     function getBlurLabel(pct) {
         if (pct === 0) return '0%（柔光无模糊·极速满帧）';
@@ -1091,22 +1315,43 @@
     function updatePanelStatus() {
         const statusEl = document.getElementById('sttb_status_text');
         const badgeEl = document.getElementById('sttb_status_badge');
+        const ctrlBar = document.getElementById('sttb_runtime_controls');
+        const btnHtml = document.getElementById('sttb_btn_quick_html');
+        const btnJs = document.getElementById('sttb_btn_quick_js');
         if (!statusEl || !badgeEl) return;
 
         const theme = state.themes.find((t) => t.id === state.settings.activeThemeId);
         if (theme) {
+            const hasHtml = Boolean(theme.custom_html && theme.custom_html.trim());
+            const hasJs = Boolean(theme.custom_js && theme.custom_js.trim());
             const parts = ['CSS'];
-            if (theme.custom_html && theme.custom_html.trim()) parts.push('HTML');
-            if (theme.custom_js && theme.custom_js.trim()) parts.push(state.jsRunningThemeId === theme.id ? 'JS' : 'JS关');
-            badgeEl.textContent = parts.join('+');
+            if (hasHtml) parts.push(state.htmlActiveThemeId ? 'HTML开' : 'HTML停');
+            if (hasJs) parts.push(state.activeJsSession ? 'JS开' : 'JS停');
+            badgeEl.textContent = parts.join('·');
+
             statusEl.innerHTML =
                 `当前美化：<strong>${theme.name}</strong>（${theme.category || '未分类'} · ${theme.sizeKB} KB）<br>` +
                 `毛玻璃：${state.settings.blurScalePercent}% ｜ 离屏休眠：<strong>${state.sleepingCount}</strong>/${state.totalMesCount} 层`;
+
+            if (ctrlBar) {
+                ctrlBar.style.display = (hasHtml || hasJs) ? 'flex' : 'none';
+            }
+            if (btnHtml) {
+                btnHtml.style.display = hasHtml ? 'inline-flex' : 'none';
+                btnHtml.textContent = state.htmlActiveThemeId ? '停止 HTML' : '启用 HTML';
+                btnHtml.classList.toggle('sttb-btn-danger', Boolean(state.htmlActiveThemeId));
+            }
+            if (btnJs) {
+                btnJs.style.display = hasJs ? 'inline-flex' : 'none';
+                btnJs.textContent = state.activeJsSession ? '停止 JS' : '运行 JS';
+                btnJs.classList.toggle('sttb-btn-danger', Boolean(state.activeJsSession));
+            }
         } else {
             badgeEl.textContent = '待机中';
             statusEl.innerHTML =
                 `盒子未启用主题（当前使用酒馆默认外观）<br>` +
                 `点击下方分类文件夹选择或导入美化`;
+            if (ctrlBar) ctrlBar.style.display = 'none';
         }
     }
 
@@ -1132,7 +1377,6 @@
             return;
         }
 
-        // 按所选维度分组
         const groupBy = state.settings.groupBy || 'category';
         const groupsMap = new Map();
         filtered.forEach((t) => {
@@ -1143,7 +1387,6 @@
             groupsMap.get(label).push(t);
         });
 
-        // 排序：默认分类顺序优先，有生效美化的分类靠前，未分类/未署名排最后
         const entries = Array.from(groupsMap.entries()).sort((a, b) => {
             const aLast = a[0] === '未分类' || a[0] === '未署名作者';
             const bLast = b[0] === '未分类' || b[0] === '未署名作者';
@@ -1160,7 +1403,6 @@
         entries.forEach(([groupLabel, items]) => {
             const folderKey = `${groupBy === 'author' ? 'author' : 'cat'}:${groupLabel}`;
             const hasActive = items.some((x) => x.id === state.settings.activeThemeId);
-            // 搜索时默认全部展开，平时记住用户的折叠/展开状态
             const isOpen = q ? true : Boolean(state.settings.openFolders[folderKey]);
 
             const folderEl = document.createElement('div');
@@ -1229,15 +1471,12 @@
                 });
 
                 card.querySelector('[data-act="classify"]').addEventListener('click', () => promptQuickClassify(t));
-
                 card.querySelector('[data-act="edit"]').addEventListener('click', () => {
                     state.editingThemeId = t.id;
                     switchMainTab('editor');
                     syncEditorSelector(t.id);
                 });
-
                 card.querySelector('[data-act="export"]').addEventListener('click', () => exportThemeJSON(t));
-
                 card.querySelector('[data-act="delete"]').addEventListener('click', async () => {
                     if (!window.confirm(`确定删除美化《${t.name}》吗？`)) return;
                     await dbDeleteTheme(t.id);
@@ -1269,14 +1508,20 @@
         const html = `
         <div id="sttb_settings_panel" class="inline-drawer">
             <div class="inline-drawer-toggle inline-drawer-header">
-                <b>美化盒子 (Theme Box v3.1)</b>
+                <b>美化盒子 (Theme Box v3.2)</b>
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
                 <div class="sttb-wrap">
-                    <div class="sttb-status-bar">
-                        <div id="sttb_status_text">初始化中…</div>
-                        <span id="sttb_status_badge" class="sttb-badge">待机中</span>
+                    <div class="sttb-status-card">
+                        <div class="sttb-status-top">
+                            <div id="sttb_status_text">初始化中…</div>
+                            <span id="sttb_status_badge" class="sttb-badge">待机中</span>
+                        </div>
+                        <div id="sttb_runtime_controls" class="sttb-runtime-controls" style="display:none;">
+                            <button id="sttb_btn_quick_html" class="menu_button">停止 HTML</button>
+                            <button id="sttb_btn_quick_js" class="menu_button">停止 JS</button>
+                        </div>
                     </div>
 
                     <div class="sttb-nav-tabs">
@@ -1345,6 +1590,10 @@
 
                         <div class="sttb-toggle-list">
                             <label class="sttb-toggle-row">
+                                <span>下拉文字时自动暂停 JS 动画（防滑动卡顿）</span>
+                                <input id="sttb_chk_pause_js_scroll" type="checkbox" />
+                            </label>
+                            <label class="sttb-toggle-row">
                                 <span>高楼层离屏真休眠（释放屏幕外显存）</span>
                                 <input id="sttb_chk_sleep" type="checkbox" />
                             </label>
@@ -1357,13 +1606,17 @@
                                 <input id="sttb_chk_sync_params" type="checkbox" />
                             </label>
                             <label class="sttb-toggle-row">
+                                <span>允许加载美化内嵌的 HTML 挂件</span>
+                                <input id="sttb_chk_allow_html" type="checkbox" />
+                            </label>
+                            <label class="sttb-toggle-row">
                                 <span>允许运行美化内嵌的 JS 脚本（需信任确认）</span>
                                 <input id="sttb_chk_allow_js" type="checkbox" />
                             </label>
                         </div>
 
                         <div class="sttb-hint">
-                            手机卡顿时把毛玻璃滑块往左拉到 0% ~ 35%，在不改变原作者色彩、边框和伪元素的前提下流畅度提升最明显。
+                            若个别外部 JS 脚本在页面深处残留了无法自动回收的全局监听，点完「停止 JS」后刷新一次网页即可彻底干净。
                         </div>
                     </div>
 
@@ -1371,7 +1624,7 @@
                     <div class="sttb-box" data-box="editor">
                         <div class="sttb-box-title">
                             <span>美化代码微调与创作</span>
-                            <span class="sttb-box-sub">支持直接导入文件</span>
+                            <span class="sttb-box-sub">支持直接导入与即时停止</span>
                         </div>
 
                         <div class="sttb-editor-grid">
@@ -1390,7 +1643,8 @@
 
                         <div class="sttb-code-tools">
                             <button id="sttb_btn_import_code_file" class="menu_button">导入 CSS 文件</button>
-                            <button id="sttb_btn_clear_code" class="menu_button">清空当前框</button>
+                            <button id="sttb_btn_stop_current_code" class="menu_button">清空 CSS</button>
+                            <button id="sttb_btn_clear_code" class="menu_button">清空并停止</button>
                             <input id="sttb_code_file_input" type="file" accept=".css,.html,.htm,.js,.txt,.json" style="display:none;" />
                         </div>
 
@@ -1409,6 +1663,10 @@
         `;
 
         container.insertAdjacentHTML('beforeend', html);
+
+        // 顶部快捷停止按钮
+        document.getElementById('sttb_btn_quick_html').addEventListener('click', toggleRuntimeHTML);
+        document.getElementById('sttb_btn_quick_js').addEventListener('click', toggleRuntimeJS);
 
         // 分区切换
         container.querySelectorAll('.sttb-nav-tab').forEach((btn) => {
@@ -1433,36 +1691,21 @@
         document.getElementById('sttb_btn_new_theme').addEventListener('click', createNewBlankTheme);
 
         // 搜索
-        const searchInput = document.getElementById('sttb_search_input');
-        searchInput.addEventListener('input', () => {
-            state.searchQuery = searchInput.value;
+        document.getElementById('sttb_search_input').addEventListener('input', (e) => {
+            state.searchQuery = e.target.value;
             renderLibraryFolders();
         });
 
-        // 分组方式 & 视图布局切换
+        // 分组与布局切换
         const refreshChips = () => {
-            container.querySelectorAll('[data-group]').forEach((c) => {
-                c.classList.toggle('active', c.dataset.group === state.settings.groupBy);
-            });
-            container.querySelectorAll('[data-layout]').forEach((c) => {
-                c.classList.toggle('active', c.dataset.layout === state.settings.viewLayout);
-            });
+            container.querySelectorAll('[data-group]').forEach((c) => c.classList.toggle('active', c.dataset.group === state.settings.groupBy));
+            container.querySelectorAll('[data-layout]').forEach((c) => c.classList.toggle('active', c.dataset.layout === state.settings.viewLayout));
         };
         container.querySelectorAll('[data-group]').forEach((c) => {
-            c.addEventListener('click', () => {
-                state.settings.groupBy = c.dataset.group;
-                saveSettings();
-                refreshChips();
-                renderLibraryFolders();
-            });
+            c.addEventListener('click', () => { state.settings.groupBy = c.dataset.group; saveSettings(); refreshChips(); renderLibraryFolders(); });
         });
         container.querySelectorAll('[data-layout]').forEach((c) => {
-            c.addEventListener('click', () => {
-                state.settings.viewLayout = c.dataset.layout;
-                saveSettings();
-                refreshChips();
-                renderLibraryFolders();
-            });
+            c.addEventListener('click', () => { state.settings.viewLayout = c.dataset.layout; saveSettings(); refreshChips(); renderLibraryFolders(); });
         });
         refreshChips();
 
@@ -1481,20 +1724,26 @@
         blurSlider.addEventListener('change', () => saveSettings());
 
         // 性能与安全开关
+        const chkPauseJsScroll = document.getElementById('sttb_chk_pause_js_scroll');
         const chkSleep = document.getElementById('sttb_chk_sleep');
         const chkMobileOpt = document.getElementById('sttb_chk_mobile_opt');
         const chkSyncParams = document.getElementById('sttb_chk_sync_params');
+        const chkAllowHtml = document.getElementById('sttb_chk_allow_html');
         const chkAllowJs = document.getElementById('sttb_chk_allow_js');
 
+        chkPauseJsScroll.checked = state.settings.pauseJsOnScroll;
         chkSleep.checked = state.settings.enableOffscreenSleep;
         chkMobileOpt.checked = state.settings.enableMobileOpt;
         chkSyncParams.checked = state.settings.syncThemeParams;
+        chkAllowHtml.checked = state.settings.allowThemeHTML;
         chkAllowJs.checked = state.settings.allowThemeJS;
 
+        chkPauseJsScroll.addEventListener('change', () => { state.settings.pauseJsOnScroll = chkPauseJsScroll.checked; saveSettings(); });
         chkSleep.addEventListener('change', () => { state.settings.enableOffscreenSleep = chkSleep.checked; saveSettings(); setupOffscreenObserver(); });
         chkMobileOpt.addEventListener('change', async () => { state.settings.enableMobileOpt = chkMobileOpt.checked; saveSettings(); await applyActiveTheme(); });
         chkSyncParams.addEventListener('change', async () => { state.settings.syncThemeParams = chkSyncParams.checked; saveSettings(); await applyActiveTheme(); });
-        chkAllowJs.addEventListener('change', async () => { state.settings.allowThemeJS = chkAllowJs.checked; saveSettings(); await applyActiveTheme(); });
+        chkAllowHtml.addEventListener('change', async () => { state.settings.allowThemeHTML = chkAllowHtml.checked; saveSettings(); await applyActiveTheme(); renderEditorFields(); });
+        chkAllowJs.addEventListener('change', async () => { state.settings.allowThemeJS = chkAllowJs.checked; saveSettings(); await applyActiveTheme(); renderEditorFields(); });
 
         // 编辑器事件
         const editorSel = document.getElementById('sttb_editor_select');
@@ -1519,11 +1768,7 @@
         });
 
         document.getElementById('sttb_btn_import_code_file').addEventListener('click', () => {
-            const acceptMap = {
-                css: '.css,.txt,.json',
-                html: '.html,.htm,.txt,.json',
-                js: '.js,.txt,.json',
-            };
+            const acceptMap = { css: '.css,.txt,.json', html: '.html,.htm,.txt,.json', js: '.js,.txt,.json' };
             codeFileInput.accept = acceptMap[state.editorCodeTab] || '.css,.html,.htm,.js,.txt,.json';
             codeFileInput.click();
         });
@@ -1533,14 +1778,36 @@
             codeFileInput.value = '';
         });
 
-        document.getElementById('sttb_btn_clear_code').addEventListener('click', () => {
-            if (!editorArea.value.trim()) return;
-            if (!window.confirm(`确定清空当前 ${state.editorCodeTab.toUpperCase()} 编辑框内容吗？`)) return;
-            state.editorDraft[state.editorCodeTab] = '';
-            editorArea.value = '';
+        // 编辑器内的独立停止按钮
+        document.getElementById('sttb_btn_stop_current_code').addEventListener('click', async () => {
+            if (state.editorCodeTab === 'html') {
+                toggleRuntimeHTML();
+            } else if (state.editorCodeTab === 'js') {
+                toggleRuntimeJS();
+            } else {
+                if (!editorArea.value.trim()) return;
+                if (!window.confirm('确定清空当前 CSS 编辑框并保存生效吗？')) return;
+                state.editorDraft.css = '';
+                editorArea.value = '';
+                await saveEditorAndApply(true);
+                notify('已清空 CSS 并保存。', 'info');
+            }
         });
 
-        document.getElementById('sttb_btn_save_apply').addEventListener('click', saveEditorAndApply);
+        // 清空并立即停止保存（修复“清空了还在跑”）
+        document.getElementById('sttb_btn_clear_code').addEventListener('click', async () => {
+            const tab = state.editorCodeTab;
+            if (!window.confirm(`确定清空当前 ${tab.toUpperCase()} 代码并立即停止运行吗？`)) return;
+            state.editorDraft[tab] = '';
+            editorArea.value = '';
+            if (tab === 'js') cleanupThemeJS();
+            if (tab === 'html') clearThemeHTML();
+            await saveEditorAndApply(true);
+            renderEditorFields();
+            notify(`已清空 ${tab.toUpperCase()} 并立即停止！`, 'success');
+        });
+
+        document.getElementById('sttb_btn_save_apply').addEventListener('click', () => saveEditorAndApply(false));
         document.getElementById('sttb_btn_export_editing').addEventListener('click', () => {
             const theme = state.themes.find((t) => t.id === state.editingThemeId);
             if (!theme) { notify('请先在上方选择或新建一套美化。', 'warning'); return; }
@@ -1565,11 +1832,7 @@
 
     async function init() {
         loadSettings();
-        try {
-            state.themes = await dbGetAllThemes();
-        } catch (e) {
-            state.themes = [];
-        }
+        try { state.themes = await dbGetAllThemes(); } catch (e) { state.themes = []; }
         mountSettingsUI();
         watchNativeStyleTag();
         setupStateWatchers();

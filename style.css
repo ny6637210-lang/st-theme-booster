@@ -1,5 +1,9 @@
 /* ==========================================================================
-   美化盒子 (Theme Box) v3.1.0 - 分类文件夹库 + 文件导入 + 性能加速
+   美化盒子 (Theme Box) v3.2.0
+   修复：
+   1. 彻底修复分类文件夹被压扁裁切、无法完整展开与无法下拉的问题
+   2. 移除滚动时切换 body 类名造成的全页重算卡顿
+   3. 新增 HTML / JS 独立一键停止与运行状态栏样式
    ========================================================================== */
 
 :root {
@@ -47,7 +51,7 @@ body.sttb-blur-zero input[type="checkbox"] {
     -webkit-backdrop-filter: none !important;
 }
 
-/* --- 4. 移动端流畅度底层优化 --- */
+/* --- 4. 移动端流畅度底层优化（去除滚动时 body 类名切换，杜绝滑动卡顿） --- */
 body.sttb-mobile-opt #bg1 {
     background-attachment: scroll !important;
     transform: translateZ(0);
@@ -57,17 +61,14 @@ body.sttb-mobile-opt #chat {
     mask: none !important;
     -webkit-mask: none !important;
     overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
 }
 
 body.sttb-mobile-opt.sttb-generating #chat .mes:not(.last_mes) {
     contain: layout style !important;
 }
 
-body.sttb-mobile-opt.sttb-scrolling #chat .mes {
-    box-shadow: none !important;
-}
-
-/* --- 5. 美化盒子 v3.1 面板样式 --- */
+/* --- 5. 美化盒子 v3.2 面板样式 --- */
 #sttb_settings_panel {
     margin: 6px 0;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
@@ -82,11 +83,10 @@ body.sttb-mobile-opt.sttb-scrolling #chat .mes {
     color: var(--SmartThemeBodyColor, inherit);
 }
 
-/* 状态总览 */
-.sttb-status-bar {
+/* 状态总览 + 独立停止控制条 */
+.sttb-status-card {
     display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
+    flex-direction: column;
     gap: 8px;
     padding: 9px 11px;
     border-radius: 10px;
@@ -94,6 +94,13 @@ body.sttb-mobile-opt.sttb-scrolling #chat .mes {
     border: 1px solid rgba(128, 128, 128, 0.22);
     font-size: 12px;
     line-height: 1.5;
+}
+
+.sttb-status-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
 }
 
 .sttb-badge {
@@ -106,6 +113,27 @@ body.sttb-mobile-opt.sttb-scrolling #chat .mes {
     background: rgba(99, 94, 70, 0.2);
     white-space: nowrap;
     flex-shrink: 0;
+}
+
+.sttb-runtime-controls {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding-top: 6px;
+    border-top: 1px dashed rgba(128, 128, 128, 0.24);
+}
+
+.sttb-runtime-controls .menu_button {
+    flex: 1 1 90px;
+    justify-content: center;
+    font-size: 11px !important;
+    padding: 4px 8px !important;
+    min-height: 25px !important;
+    white-space: nowrap !important;
+}
+
+.sttb-runtime-controls .menu_button.sttb-btn-danger {
+    border-color: rgba(190, 75, 65, 0.55) !important;
 }
 
 /* 顶部三大分区页签 */
@@ -254,21 +282,23 @@ body.sttb-mobile-opt.sttb-scrolling #chat .mes {
     background: rgba(128, 128, 128, 0.2);
 }
 
-/* 分类文件夹手风琴 */
+/* 分类文件夹手风琴（彻底移除 max-height 限制与 flex 压缩，随外层抽屉自然滚动） */
 .sttb-folder-list {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    max-height: 360px;
-    overflow-y: auto;
-    padding-right: 2px;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
 }
 
 .sttb-folder {
+    flex-shrink: 0 !important;
+    height: auto !important;
     border-radius: 10px;
     border: 1px solid rgba(128, 128, 128, 0.22);
     background: rgba(128, 128, 128, 0.06);
-    overflow: hidden;
+    overflow: visible !important;
 }
 
 .sttb-folder-header {
@@ -281,7 +311,13 @@ body.sttb-mobile-opt.sttb-scrolling #chat .mes {
     user-select: none;
     font-size: 12.5px;
     font-weight: 700;
+    border-radius: 9px;
     background: rgba(128, 128, 128, 0.08);
+    flex-shrink: 0;
+}
+
+.sttb-folder.open .sttb-folder-header {
+    border-radius: 9px 9px 0 0;
 }
 
 .sttb-folder-left {
@@ -332,14 +368,15 @@ body.sttb-mobile-opt.sttb-scrolling #chat .mes {
 .sttb-folder-body {
     display: none;
     padding: 8px;
+    height: auto !important;
     border-top: 1px dashed rgba(128, 128, 128, 0.2);
 }
 
 .sttb-folder.open .sttb-folder-body {
-    display: block;
+    display: block !important;
 }
 
-/* 文件夹内双列网格排列 */
+/* 文件夹内双列网格 / 单列列表 */
 .sttb-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -437,7 +474,6 @@ body.sttb-mobile-opt.sttb-scrolling #chat .mes {
     padding: 3px 7px !important;
 }
 
-/* 卡片底部展开的快捷操作条（改分类/改代码/导出/删） */
 .sttb-card-more {
     display: none;
     grid-template-columns: repeat(2, minmax(0, 1fr));

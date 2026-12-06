@@ -1,12 +1,16 @@
 /* ==========================================================================
-   美化无损加速舱 (ST Theme Booster) v1.1.0
+   美化盒子 (Theme Box) v2.0.0 - 独立运行时与面板样式
    核心原则：
-   1. 绝不覆盖气泡自身背景色（彻底移除导致变暗的替身层）
-   2. 离屏消息启用真正的高楼层虚拟化休眠（content-visibility: hidden + 锁高）
-   3. 绝不占用 .mes / .mes_block 的 ::before 与 ::after 伪元素
+   1. 彻底不碰酒馆原生 #custom_css 框
+   2. 绝不占用 .mes / .mes_block 的 ::before 与 ::after 伪元素
+   3. 滑块实时调控毛玻璃强度（0% 彻底释放 GPU，100% 原版实景模糊）
    ========================================================================== */
 
-/* --- 1. 高楼层离屏真休眠（仅对屏幕外 >600px 的历史楼层生效，屏内 100% 原样） --- */
+:root {
+    --sttb-blur-scale: 1;
+}
+
+/* --- 1. 高楼层离屏真休眠（仅对屏幕外 >650px 的历史楼层生效，屏内 100% 原样） --- */
 #chat .mes.sttb-offscreen {
     content-visibility: hidden !important;
     contain: strict !important;
@@ -21,48 +25,41 @@
     transition: none !important;
 }
 
-/* --- 2. 手机端滚动性能底层修复（视觉零差异） --- */
-body.sttb-mode-lossless #bg1,
-body.sttb-mode-turbo #bg1 {
+/* --- 2. 毛玻璃滑块归零（0% 柔光无模糊·极速满帧，彻底免除 GPU 模糊合成） --- */
+body.sttb-blur-zero #chat .mes,
+body.sttb-blur-zero #chat .mes :is(.swipe_left, .swipe_right),
+body.sttb-blur-zero #top-bar,
+body.sttb-blur-zero #nonQRFormItems,
+body.sttb-blur-zero .drawer-content,
+body.sttb-blur-zero #options,
+body.sttb-blur-zero #extensionsMenu,
+body.sttb-blur-zero .popup,
+body.sttb-blur-zero input[type="checkbox"] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+/* --- 3. 移动端流畅度底层优化（不改颜色与排版） --- */
+body.sttb-mobile-opt #bg1 {
     background-attachment: scroll !important;
     transform: translateZ(0);
 }
 
-/* 去除聊天滚动容器全局 mask 离屏合成（防手机端滑动掉帧） */
-body.sttb-mode-lossless #chat,
-body.sttb-mode-turbo #chat {
+body.sttb-mobile-opt #chat {
     mask: none !important;
     -webkit-mask: none !important;
     overscroll-behavior-y: contain;
 }
 
-/* --- 3. 屏内毛玻璃轻量优化（保留清透底色，只去掉手机端双倍耗时的 GPU 滤镜） --- */
-/* 无损加速模式：保留原生毛玻璃，AI 流式吐字时锁定其他气泡重绘 */
-body.sttb-mode-lossless.sttb-generating #chat .mes:not(.last_mes) {
+body.sttb-mobile-opt.sttb-generating #chat .mes:not(.last_mes) {
     contain: layout style !important;
 }
 
-/* 极速流畅模式：手机端/超长楼层专用，温和降低模糊半径、滑动时暂关阴影，绝不变黑 */
-body.sttb-mode-turbo {
-    --ca-blur: 6px !important;
-}
-
-body.sttb-mode-turbo #chat .mes:is([is_user="false"], [is_user="true"]) {
-    backdrop-filter: blur(6px) !important;
-    -webkit-backdrop-filter: blur(6px) !important;
-}
-
-body.sttb-mode-turbo.sttb-scrolling #chat .mes {
+body.sttb-mobile-opt.sttb-scrolling #chat .mes {
     box-shadow: none !important;
 }
 
-body.sttb-mode-turbo.sttb-generating #chat .mes:not(.last_mes) {
-    contain: layout style !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-}
-
-/* --- 4. 插件设置面板样式（修复手机端按钮文字竖排折行） --- */
+/* --- 4. 美化盒子面板样式（紧凑、适配手机与平板、抗主题污染） --- */
 #sttb_settings_panel {
     margin: 6px 0;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
@@ -72,10 +69,10 @@ body.sttb-mode-turbo.sttb-generating #chat .mes:not(.last_mes) {
     padding: 12px;
     border-radius: 12px;
     background: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(128, 128, 128, 0.22);
+    border: 1px solid rgba(128, 128, 128, 0.24);
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 11px;
 }
 
 .sttb-status-bar {
@@ -83,8 +80,8 @@ body.sttb-mode-turbo.sttb-generating #chat .mes:not(.last_mes) {
     align-items: flex-start;
     justify-content: space-between;
     gap: 8px;
-    padding: 8px 10px;
-    border-radius: 8px;
+    padding: 9px 10px;
+    border-radius: 9px;
     background: rgba(128, 128, 128, 0.1);
     font-size: 12px;
     line-height: 1.5;
@@ -97,54 +94,90 @@ body.sttb-mode-turbo.sttb-generating #chat .mes:not(.last_mes) {
     border-radius: 99px;
     font-size: 11px;
     font-weight: 600;
-    background: rgba(99, 94, 70, 0.18);
+    background: rgba(99, 94, 70, 0.2);
     white-space: nowrap;
     flex-shrink: 0;
 }
 
-.sttb-mode-group {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px;
-}
-
-.sttb-mode-btn {
-    padding: 7px 4px !important;
-    border-radius: 8px !important;
-    font-size: 12px !important;
-    text-align: center;
-    white-space: nowrap !important;
-    word-break: keep-all !important;
-    cursor: pointer;
-    border: 1px solid rgba(128, 128, 128, 0.28) !important;
-    opacity: 0.72;
-    transition: opacity 0.15s ease, transform 0.12s ease;
-}
-
-.sttb-mode-btn.active {
-    opacity: 1;
-    font-weight: 700;
-    box-shadow: 0 0 0 1.5px currentColor !important;
-}
-
-.sttb-btn-row {
+/* 主导入大按钮 */
+.sttb-primary-actions {
     display: flex;
-    flex-wrap: wrap;
     gap: 6px;
 }
 
-.sttb-btn-row .menu_button {
-    flex: 1 1 110px;
+.sttb-primary-actions .menu_button {
+    flex: 1;
     justify-content: center;
-    font-size: 12px !important;
+    font-size: 12.5px !important;
+    font-weight: 600 !important;
+    padding: 8px 10px !important;
     white-space: nowrap !important;
+}
+
+/* 毛玻璃流畅度滑块卡片 */
+.sttb-slider-box {
+    padding: 9px 10px;
+    border-radius: 9px;
+    background: rgba(128, 128, 128, 0.08);
+    border: 1px solid rgba(128, 128, 128, 0.16);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.sttb-slider-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.sttb-slider-val {
+    font-size: 11px;
+    opacity: 0.85;
+    font-weight: 600;
+}
+
+.sttb-slider-marks {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    opacity: 0.68;
+    margin-top: -2px;
+}
+
+/* 开关列表 */
+.sttb-toggle-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+}
+
+.sttb-toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+}
+
+/* 主题仓库列表 */
+.sttb-section-title {
+    font-size: 11.5px;
+    font-weight: 700;
+    opacity: 0.78;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
 }
 
 .sttb-theme-list {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    max-height: 220px;
+    max-height: 260px;
     overflow-y: auto;
     padding-right: 2px;
 }
@@ -154,7 +187,7 @@ body.sttb-mode-turbo.sttb-generating #chat .mes:not(.last_mes) {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 7px 10px;
+    padding: 8px 10px;
     border-radius: 9px;
     background: rgba(128, 128, 128, 0.08);
     border: 1px solid rgba(128, 128, 128, 0.18);
@@ -198,21 +231,6 @@ body.sttb-mode-turbo.sttb-generating #chat .mes:not(.last_mes) {
     font-size: 11px !important;
     border-radius: 6px !important;
     white-space: nowrap !important;
-}
-
-.sttb-toggle-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    font-size: 12px;
-}
-
-.sttb-toggle-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    cursor: pointer;
 }
 
 .sttb-hint {

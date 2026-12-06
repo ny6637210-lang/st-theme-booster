@@ -1,75 +1,68 @@
 /* ==========================================================================
-   美化无损加速舱 (ST Theme Booster) - 核心运行时与面板样式
-   原则：绝不占用 .mes / .mes_block 的 ::before 与 ::after 伪元素
+   美化无损加速舱 (ST Theme Booster) v1.1.0
+   核心原则：
+   1. 绝不覆盖气泡自身背景色（彻底移除导致变暗的替身层）
+   2. 离屏消息启用真正的高楼层虚拟化休眠（content-visibility: hidden + 锁高）
+   3. 绝不占用 .mes / .mes_block 的 ::before 与 ::after 伪元素
    ========================================================================== */
 
-/* --- 1. 视口外安全休眠（仅对离屏消息生效，屏内 100% 保持原样） --- */
+/* --- 1. 高楼层离屏真休眠（仅对屏幕外 >600px 的历史楼层生效，屏内 100% 原样） --- */
 #chat .mes.sttb-offscreen {
+    content-visibility: hidden !important;
+    contain: strict !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     box-shadow: none !important;
-    contain: layout style !important;
+    overflow: hidden !important;
 }
 
 #chat .mes.sttb-offscreen * {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
     animation-play-state: paused !important;
     transition: none !important;
 }
 
-#chat .mes.sttb-offscreen .sttb-blur-layer {
-    display: none !important;
-}
-
-/* --- 2. 静态壁纸预模糊替身层（不抢占伪元素，不破坏 overflow: visible） --- */
-body.sttb-preblur-active #chat .mes.sttb-has-blur-layer {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-}
-
-.sttb-blur-layer {
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-    z-index: -1;
-    background-image: var(--sttb-blurred-bg);
-    background-size: cover;
-    background-position: center;
-    background-attachment: fixed;
-    background-repeat: no-repeat;
+/* --- 2. 手机端滚动性能底层修复（视觉零差异） --- */
+body.sttb-mode-lossless #bg1,
+body.sttb-mode-turbo #bg1 {
+    background-attachment: scroll !important;
     transform: translateZ(0);
-    will-change: auto;
 }
 
-/* --- 3. 流式输出降载（AI 吐字期间锁定重绘范围） --- */
-body.sttb-mode-lossless.sttb-generating #chat .mes:not(.last_mes),
-body.sttb-mode-turbo.sttb-generating #chat .mes:not(.last_mes) {
-    pointer-events: auto;
-    contain: layout style !important;
-}
-
-body.sttb-mode-turbo.sttb-generating #chat .mes:not(.last_mes) {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-}
-
-/* --- 4. 极速流畅模式（针对低配手机或超长对话） --- */
+/* 去除聊天滚动容器全局 mask 离屏合成（防手机端滑动掉帧） */
+body.sttb-mode-lossless #chat,
 body.sttb-mode-turbo #chat {
     mask: none !important;
     -webkit-mask: none !important;
+    overscroll-behavior-y: contain;
 }
 
-body.sttb-mode-turbo #chat .mes {
+/* --- 3. 屏内毛玻璃轻量优化（保留清透底色，只去掉手机端双倍耗时的 GPU 滤镜） --- */
+/* 无损加速模式：保留原生毛玻璃，AI 流式吐字时锁定其他气泡重绘 */
+body.sttb-mode-lossless.sttb-generating #chat .mes:not(.last_mes) {
+    contain: layout style !important;
+}
+
+/* 极速流畅模式：手机端/超长楼层专用，温和降低模糊半径、滑动时暂关阴影，绝不变黑 */
+body.sttb-mode-turbo {
     --ca-blur: 6px !important;
+}
+
+body.sttb-mode-turbo #chat .mes:is([is_user="false"], [is_user="true"]) {
+    backdrop-filter: blur(6px) !important;
+    -webkit-backdrop-filter: blur(6px) !important;
 }
 
 body.sttb-mode-turbo.sttb-scrolling #chat .mes {
     box-shadow: none !important;
 }
 
-/* --- 5. 插件设置面板样式（极简低饱和，避免被主题污染） --- */
+body.sttb-mode-turbo.sttb-generating #chat .mes:not(.last_mes) {
+    contain: layout style !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
+/* --- 4. 插件设置面板样式（修复手机端按钮文字竖排折行） --- */
 #sttb_settings_panel {
     margin: 6px 0;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
@@ -87,14 +80,14 @@ body.sttb-mode-turbo.sttb-scrolling #chat .mes {
 
 .sttb-status-bar {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     gap: 8px;
     padding: 8px 10px;
     border-radius: 8px;
     background: rgba(128, 128, 128, 0.1);
     font-size: 12px;
-    line-height: 1.4;
+    line-height: 1.5;
 }
 
 .sttb-badge {
@@ -106,19 +99,22 @@ body.sttb-mode-turbo.sttb-scrolling #chat .mes {
     font-weight: 600;
     background: rgba(99, 94, 70, 0.18);
     white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .sttb-mode-group {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
 }
 
 .sttb-mode-btn {
-    padding: 7px 6px !important;
+    padding: 7px 4px !important;
     border-radius: 8px !important;
     font-size: 12px !important;
     text-align: center;
+    white-space: nowrap !important;
+    word-break: keep-all !important;
     cursor: pointer;
     border: 1px solid rgba(128, 128, 128, 0.28) !important;
     opacity: 0.72;
@@ -141,6 +137,7 @@ body.sttb-mode-turbo.sttb-scrolling #chat .mes {
     flex: 1 1 110px;
     justify-content: center;
     font-size: 12px !important;
+    white-space: nowrap !important;
 }
 
 .sttb-theme-list {
@@ -200,6 +197,7 @@ body.sttb-mode-turbo.sttb-scrolling #chat .mes {
     min-height: 24px !important;
     font-size: 11px !important;
     border-radius: 6px !important;
+    white-space: nowrap !important;
 }
 
 .sttb-toggle-list {

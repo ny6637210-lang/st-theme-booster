@@ -1,12 +1,13 @@
 /**
- * 美化无损加速舱 (ST Theme Booster) v1.0.0
- * 专为小白用户与复杂伪元素/毛玻璃美化设计的无损性能托管插件
+ * 美化无损加速舱 (ST Theme Booster) v1.1.0
  *
- * 核心机制：
- * 1. IndexedDB 独立存储 + Blob URL 注入（清空 #custom_css，彻底解决 80KB+ 美化卡抽屉、卡保存）
- * 2. 视口外安全休眠（IntersectionObserver + 高度锁定，绝不裁剪溢出元素，绝不抢占 ::before/::after）
- * 3. 全局 body:has(...) 自动转译为轻量事件类名（大幅降低流式输出重算开销）
- * 4. 静态壁纸离屏 Canvas 预模糊替身（CORS 不支持时自动降级，零视觉破坏）
+ * v1.1.0 核心修复与升级：
+ * 1. 彻底移除导致毛玻璃变黑/变暗的替身层，100% 还原原作者清透毛玻璃色彩
+ * 2. 升级为真正的高楼层离屏虚拟化休眠（root: null + 锁高 + content-visibility: hidden），
+ *    直接释放屏幕外几十/几百层楼的 GPU 显存，解决“楼层一高就极卡”问题
+ * 3. 强力清空酒馆原生 #custom_css、powerUserSettings.custom_css 与 <style id="custom-style">，
+ *    彻底杜绝“原生 CSS 与托管 CSS 同时跑两遍”导致的双倍卡顿
+ * 4. 编译时自动优化手机端极耗性能的 saturate() 多重滤镜与 background-attachment: fixed
  */
 (function () {
     'use strict';
@@ -20,27 +21,25 @@
     const DEFAULT_SETTINGS = {
         mode: 'lossless',          // 'lossless' | 'turbo' | 'native'
         activeThemeId: null,       // 当前托管生效的主题 ID
-        enableOffscreenSleep: true,// 视口外气泡休眠
+        enableOffscreenSleep: true,// 高楼层离屏真休眠
         enableHasRewrite: true,    // 自动转译全局 body:has(...)
-        enablePreblur: true,       // 静态壁纸预模糊替身
-        preblurRadius: 14,         // 预模糊强度 (px)
+        enableMobileBlurOpt: true, // 优化手机端毛玻璃滤镜与固定背景重绘
     };
 
     let state = {
         settings: { ...DEFAULT_SETTINGS },
         themes: [],
         blobUrl: null,
-        blurredBgUrl: null,
-        lastWallpaperSrc: '',
         observer: null,
         chatMutationObserver: null,
         scrollTimer: null,
-        preblurStatus: '未启用',
         rewrittenHasCount: 0,
+        sleepingCount: 0,
+        totalMesCount: 0,
     };
 
     // =========================================================================
-    // 工具函数 & SillyTavern 上下文安全获取（兼容网页版与 TauriTavern）
+    // 工具函数 & SillyTavern 上下文安全获取
     // =========================================================================
     function getSTContext() {
         try {
@@ -81,7 +80,7 @@
     }
 
     // =========================================================================
-    // 1. IndexedDB 独立美化仓库（摆脱 settings.json 与 #custom_css 体积束缚）
+    // 1. IndexedDB 独立美化仓库
     // =========================================================================
     function openDB() {
         return new Promise((resolve, reject) => {
@@ -128,14 +127,13 @@
     }
 
     // =========================================================================
-    // 2. CSS 轻量无损编译（转译全局 body:has(...) + Blob URL 注入）
+    // 2. CSS 轻量无损编译（转译 :has() + 消除移动端 GPU 双倍滤镜开销）
     // =========================================================================
     function compileCSS(rawCss) {
         let css = rawCss || '';
         let rewriteCount = 0;
 
         if (state.settings.mode !== 'native' && state.settings.enableHasRewrite) {
-            // 将挂在 body 顶层的生成状态 :has() 转译为轻量类名 body.sttb-generating
             const genPatterns = [
                 /body:has\(\s*#send_but\[style\*=["']display:\s*none["']\]\s*\)/gi,
                 /body:has\(\s*#mes_stop\[style\*=["'](?:block|flex|inline)["']\]\s*\)/gi,
@@ -147,11 +145,20 @@
                 });
             });
 
-            // 将挂在 body 顶层的抽屉开启 :has() 转译为轻量类名 body.sttb-drawer-open
             css = css.replace(/body:has\(\s*\.drawer-icon\.openIcon\s*\)/gi, () => {
                 rewriteCount++;
                 return 'body.sttb-drawer-open';
             });
+        }
+
+        if (state.settings.mode !== 'native' && state.settings.enableMobileBlurOpt) {
+            // 去掉 backdrop-filter 后面附加的 saturate(...)，手机 GPU 可减少一半合成通道，颜色几乎无差异
+            css = css.replace(
+                /(backdrop-filter\s*:\s*blur\([^)]+\))\s+saturate\([^)]+\)/gi,
+                '$1'
+            );
+            // 去掉强制阻止离屏虚拟化的 content-visibility: visible !important
+            css = css.replace(/content-visibility\s*:\s*visible\s*!important\s*;?/gi, '');
         }
 
         state.rewrittenHasCount = rewriteCount;
@@ -182,30 +189,64 @@
         }
     }
 
-    // 清空酒馆原生 #custom_css，防止 80KB+ 文本拖垮抽屉和 settings.json
+    // 强力清空酒馆原生 #custom_css、powerUserSettings 与 <style id="custom-style">
+    // 彻底杜绝“原版 80KB CSS + 插件注入 CSS 同时跑两遍”
     function clearNativeCustomCSS() {
-        const textarea = document.getElementById('custom_css');
-        if (textarea && textarea.value.trim().length > 0) {
-            textarea.value = '';
-            textarea.dispatchEvent(new Event('input', { bubbles: true }));
-            textarea.dispatchEvent(new Event('change', { bubbles: true }));
-        }
         const ctx = getSTContext();
+        if (ctx && ctx.powerUserSettings) {
+            ctx.powerUserSettings.custom_css = '';
+        }
+
+        const textarea = document.getElementById('custom_css');
+        if (textarea) {
+            textarea.value = '';
+            if (window.jQuery) {
+                try {
+                    window.jQuery(textarea).val('').trigger('input').trigger('change');
+                } catch (e) {}
+            } else {
+                textarea.dispatchEvent(new Event('input', { bubbles: true }));
+                textarea.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+        }
+
+        // 如果用户装了自定义 CSS 编辑器插件（如 CodeMirror），同步清空其内部样式标签
+        const customStyleTag = document.getElementById('custom-style');
+        if (customStyleTag) {
+            customStyleTag.textContent = '';
+        }
+
         if (ctx && typeof ctx.saveSettingsDebounced === 'function') {
             ctx.saveSettingsDebounced();
         }
     }
 
+    function isNativeCustomCSSStillPresent() {
+        const textarea = document.getElementById('custom_css');
+        const styleTag = document.getElementById('custom-style');
+        const taLen = textarea && textarea.value ? textarea.value.trim().length : 0;
+        const stLen = styleTag && styleTag.textContent ? styleTag.textContent.trim().length : 0;
+        return taLen > 50 || stLen > 50;
+    }
+
+    // 托管期间如果原生 <style id="custom-style"> 仍残留旧代码，自动静默屏蔽防止双倍渲染
+    function suppressDuplicateNativeStyleIfHosted() {
+        if (!state.settings.activeThemeId) return;
+        const styleTag = document.getElementById('custom-style');
+        if (styleTag && styleTag.textContent && styleTag.textContent.trim().length > 50) {
+            styleTag.textContent = '';
+        }
+    }
+
     // =========================================================================
-    // 3. 全局状态监听器（配合 :has() 转译 & 流式生成降载）
+    // 3. 全局状态监听器
     // =========================================================================
     function syncGeneratingState() {
         const sendBut = document.getElementById('send_but');
         const mesStop = document.getElementById('mes_stop');
         const sendHidden = sendBut && (sendBut.style.display === 'none' || getComputedStyle(sendBut).display === 'none');
         const stopVisible = mesStop && (mesStop.style.display && mesStop.style.display !== 'none');
-        const isGen = Boolean(sendHidden || stopVisible);
-        document.body.classList.toggle('sttb-generating', isGen);
+        document.body.classList.toggle('sttb-generating', Boolean(sendHidden || stopVisible));
     }
 
     function syncDrawerState() {
@@ -214,7 +255,6 @@
     }
 
     function setupStateWatchers() {
-        // 仅监听极小的固定节点，开销几乎为零
         const sendBut = document.getElementById('send_but');
         const mesStop = document.getElementById('mes_stop');
         const topHolder = document.getElementById('top-settings-holder');
@@ -228,7 +268,6 @@
             drawerObs.observe(topHolder, { subtree: true, attributes: true, attributeFilter: ['class'] });
         }
 
-        // 结合 ST 原生事件
         const ctx = getSTContext();
         if (ctx && ctx.eventSource && ctx.event_types) {
             const { eventSource, event_types } = ctx;
@@ -246,8 +285,8 @@
                 eventSource.on(event_types.CHAT_CHANGED, () => {
                     setTimeout(() => {
                         refreshChatOptimization();
-                        refreshPreblurWallpaper();
-                    }, 180);
+                        updatePanelStatus();
+                    }, 200);
                 });
             }
         }
@@ -257,191 +296,86 @@
     }
 
     // =========================================================================
-    // 4. 视口外安全休眠（绝不裁剪伪元素/翻页按钮，锁定高度防跳动）
+    // 4. 高楼层离屏真休眠（root: null 全局视口监听 + 锁高 + content-visibility: hidden）
     // =========================================================================
+    function wakeMes(el) {
+        if (!el.classList.contains('sttb-offscreen')) return;
+        el.classList.remove('sttb-offscreen');
+        el.style.height = '';
+        el.style.minHeight = '';
+    }
+
+    function sleepMes(el) {
+        if (el.classList.contains('sttb-offscreen')) return;
+        if (el.classList.contains('last_mes')) return;
+        // 编辑中或正在操作的消息不休眠
+        if (el.querySelector('.edit_textarea')) return;
+
+        const rect = el.getBoundingClientRect();
+        if (rect.height > 40) {
+            el.style.height = `${Math.round(rect.height)}px`;
+            el.style.minHeight = `${Math.round(rect.height)}px`;
+            el.classList.add('sttb-offscreen');
+        }
+    }
+
+    function recountSleepStats() {
+        const chat = document.getElementById('chat');
+        if (!chat) return;
+        state.totalMesCount = chat.querySelectorAll('.mes').length;
+        state.sleepingCount = chat.querySelectorAll('.mes.sttb-offscreen').length;
+    }
+
     function teardownOffscreenObserver() {
         if (state.observer) {
             state.observer.disconnect();
             state.observer = null;
         }
-        document.querySelectorAll('#chat .mes.sttb-offscreen').forEach((el) => {
-            el.classList.remove('sttb-offscreen');
-            el.style.minHeight = '';
-        });
+        document.querySelectorAll('#chat .mes.sttb-offscreen').forEach(wakeMes);
+        state.sleepingCount = 0;
     }
 
     function setupOffscreenObserver() {
         teardownOffscreenObserver();
-        if (state.settings.mode === 'native' || !state.settings.enableOffscreenSleep) return;
+        if (state.settings.mode === 'native' || !state.settings.enableOffscreenSleep) {
+            recountSleepStats();
+            updatePanelStatus();
+            return;
+        }
 
         const chat = document.getElementById('chat');
         if (!chat) return;
 
+        // 使用 root: null（浏览器视口），彻底避免手机端 #chat 滚动容器判定异常
         state.observer = new IntersectionObserver(
             (entries) => {
                 for (const entry of entries) {
                     const el = entry.target;
                     if (entry.isIntersecting) {
-                        el.classList.remove('sttb-offscreen');
-                        el.style.minHeight = '';
+                        wakeMes(el);
                     } else {
-                        // 永远不休眠最后一条正在交互的消息
-                        if (el.classList.contains('last_mes')) continue;
-                        const h = el.offsetHeight;
-                        if (h > 40) {
-                            el.style.minHeight = `${h}px`;
-                        }
-                        el.classList.add('sttb-offscreen');
+                        sleepMes(el);
                     }
                 }
+                recountSleepStats();
+                updatePanelStatus();
             },
             {
-                root: chat,
-                rootMargin: '450px 0px 450px 0px', // 上下预留 450px 缓冲，滑动时肉眼零闪烁
+                root: null,
+                rootMargin: '650px 0px 650px 0px',
                 threshold: 0,
             }
         );
 
         chat.querySelectorAll('.mes').forEach((mes) => {
             state.observer.observe(mes);
-            attachBlurLayerIfNeeded(mes);
         });
-    }
-
-    // =========================================================================
-    // 5. 静态壁纸离屏预模糊（不碰伪元素，CORS 失败自动无感降级）
-    // =========================================================================
-    function extractFirstImageUrl(bgImageValue) {
-        if (!bgImageValue || bgImageValue === 'none') return '';
-        const match = bgImageValue.match(/url\(["']?([^"')]+)["']?\)/i);
-        return match ? match[1] : '';
-    }
-
-    function detectCurrentWallpaperUrl() {
-        // 优先读取常见自定义背景变量，再回退到 body / #bg1
-        const rootStyle = getComputedStyle(document.documentElement);
-        const varCandidates = ['--聊天背景图', '--bg-image', '--wallpaper'];
-        for (const v of varCandidates) {
-            const val = rootStyle.getPropertyValue(v).trim();
-            const url = extractFirstImageUrl(val);
-            if (url && !url.startsWith('data:image/svg')) return url;
-        }
-        const bg1 = document.getElementById('bg1');
-        if (bg1) {
-            const url = extractFirstImageUrl(getComputedStyle(bg1).backgroundImage);
-            if (url) return url;
-        }
-        return extractFirstImageUrl(getComputedStyle(document.body).backgroundImage);
-    }
-
-    function generatePreblurredBlob(imgUrl, radiusPx) {
-        return new Promise((resolve, reject) => {
-            const img = new Image();
-            img.crossOrigin = 'anonymous';
-            img.onload = () => {
-                try {
-                    // 降采样到最长边 960px 再模糊，既省内存又顺滑，视觉无差别
-                    const maxSide = 960;
-                    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-                    const w = Math.max(16, Math.round(img.naturalWidth * scale));
-                    const h = Math.max(16, Math.round(img.naturalHeight * scale));
-
-                    const canvas = document.createElement('canvas');
-                    canvas.width = w;
-                    canvas.height = h;
-                    const ctx = canvas.getContext('2d');
-                    if (!ctx) return reject(new Error('Canvas 不可用'));
-
-                    // 稍微放大绘制防止边缘高斯模糊露白
-                    const pad = Math.ceil(radiusPx * scale * 2);
-                    ctx.filter = `blur(${Math.max(2, Math.round(radiusPx * scale))}px) saturate(135%)`;
-                    ctx.drawImage(img, -pad, -pad, w + pad * 2, h + pad * 2);
-
-                    canvas.toBlob(
-                        (blob) => {
-                            if (!blob) return reject(new Error('toBlob 失败'));
-                            resolve(URL.createObjectURL(blob));
-                        },
-                        'image/jpeg',
-                        0.86
-                    );
-                } catch (err) {
-                    reject(err);
-                }
-            };
-            img.onerror = () => reject(new Error('外链图床未开启 CORS 或图片加载失败'));
-            img.src = imgUrl;
-        });
-    }
-
-    function attachBlurLayerIfNeeded(mes) {
-        if (!document.body.classList.contains('sttb-preblur-active')) return;
-        if (!mes || mes.querySelector(':scope > .sttb-blur-layer')) return;
-
-        // 仅在 .mes 本身未创建独立 z-index 层叠上下文时注入，避免遮盖背景底色
-        const cs = getComputedStyle(mes);
-        const hasBackdrop = (cs.backdropFilter && cs.backdropFilter !== 'none') ||
-                            (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== 'none');
-        if (!hasBackdrop && !mes.classList.contains('sttb-has-blur-layer')) return;
-        if (cs.zIndex !== 'auto') return;
-
-        const layer = document.createElement('div');
-        layer.className = 'sttb-blur-layer';
-        layer.setAttribute('aria-hidden', 'true');
-        mes.prepend(layer);
-        mes.classList.add('sttb-has-blur-layer');
-    }
-
-    function clearAllBlurLayers() {
-        document.body.classList.remove('sttb-preblur-active');
-        document.documentElement.style.removeProperty('--sttb-blurred-bg');
-        document.querySelectorAll('.sttb-blur-layer').forEach((n) => n.remove());
-        document.querySelectorAll('.sttb-has-blur-layer').forEach((n) => n.classList.remove('sttb-has-blur-layer'));
-    }
-
-    async function refreshPreblurWallpaper(force = false) {
-        if (state.settings.mode === 'native' || !state.settings.enablePreblur) {
-            clearAllBlurLayers();
-            state.preblurStatus = '已关闭';
-            updatePanelStatus();
-            return;
-        }
-
-        const url = detectCurrentWallpaperUrl();
-        if (!url) {
-            clearAllBlurLayers();
-            state.preblurStatus = '未检测到静态壁纸（自动保留原版）';
-            updatePanelStatus();
-            return;
-        }
-
-        if (!force && url === state.lastWallpaperSrc && state.blurredBgUrl) {
-            document.body.classList.add('sttb-preblur-active');
-            document.querySelectorAll('#chat .mes').forEach(attachBlurLayerIfNeeded);
-            return;
-        }
-
-        try {
-            const radius = state.settings.mode === 'turbo' ? 8 : (state.settings.preblurRadius || 14);
-            const blobUrl = await generatePreblurredBlob(url, radius);
-            if (state.blurredBgUrl) URL.revokeObjectURL(state.blurredBgUrl);
-            state.blurredBgUrl = blobUrl;
-            state.lastWallpaperSrc = url;
-
-            document.documentElement.style.setProperty('--sttb-blurred-bg', `url("${blobUrl}")`);
-            document.body.classList.add('sttb-preblur-active');
-            document.querySelectorAll('#chat .mes').forEach(attachBlurLayerIfNeeded);
-            state.preblurStatus = '已启用预模糊替身（零实时开销）';
-        } catch (err) {
-            // 外链图床禁止跨域时，安全降级回视口休眠，绝不黑屏或坏图
-            clearAllBlurLayers();
-            state.preblurStatus = '图床不支持跨域，已自动降级为视口休眠保护';
-        }
+        recountSleepStats();
         updatePanelStatus();
     }
 
     // =========================================================================
-    // 6. 聊天区动态监听（新消息插入与滚动防抖）
+    // 5. 聊天区动态监听
     // =========================================================================
     function refreshChatOptimization() {
         const chat = document.getElementById('chat');
@@ -451,18 +385,22 @@
 
         if (state.chatMutationObserver) state.chatMutationObserver.disconnect();
         state.chatMutationObserver = new MutationObserver((mutations) => {
+            let added = false;
             for (const m of mutations) {
                 for (const node of m.addedNodes) {
                     if (node.nodeType === 1 && node.classList.contains('mes')) {
                         if (state.observer) state.observer.observe(node);
-                        attachBlurLayerIfNeeded(node);
+                        added = true;
                     }
                 }
+            }
+            if (added) {
+                recountSleepStats();
+                updatePanelStatus();
             }
         });
         state.chatMutationObserver.observe(chat, { childList: true });
 
-        // 极速模式下滚动中临时降载阴影
         chat.removeEventListener('scroll', onChatScroll);
         chat.addEventListener('scroll', onChatScroll, { passive: true });
     }
@@ -473,11 +411,11 @@
         clearTimeout(state.scrollTimer);
         state.scrollTimer = setTimeout(() => {
             document.body.classList.remove('sttb-scrolling');
-        }, 160);
+        }, 150);
     }
 
     // =========================================================================
-    // 7. 主题应用、导入、托管与一键还原
+    // 6. 主题应用、导入、托管与一键还原
     // =========================================================================
     function applyModeClasses() {
         document.body.classList.remove('sttb-mode-lossless', 'sttb-mode-turbo', 'sttb-mode-native');
@@ -489,22 +427,20 @@
         const theme = state.themes.find((t) => t.id === state.settings.activeThemeId);
 
         if (theme) {
+            suppressDuplicateNativeStyleIfHosted();
             injectThemeCSS(theme.custom_css);
-            // 等样式表生效后再检测壁纸和气泡
             setTimeout(() => {
+                suppressDuplicateNativeStyleIfHosted();
                 refreshChatOptimization();
-                refreshPreblurWallpaper(true);
                 updatePanelStatus();
             }, 120);
         } else {
             removeInjectedCSS();
             refreshChatOptimization();
-            refreshPreblurWallpaper(true);
             updatePanelStatus();
         }
     }
 
-    // 导入 .json 主题文件（自动提取 custom_css 存入 IndexedDB，不污染 #custom_css）
     async function importThemeFromJSONFile(file) {
         try {
             const text = await file.text();
@@ -533,18 +469,18 @@
             clearNativeCustomCSS();
             await applyActiveTheme();
             renderThemeList();
-            notify(`已托管《${name}》（${sizeKB} KB），原版 CSS 框已自动清空减负！`, 'success');
+            notify(`已托管《${name}》（${sizeKB} KB），并清空原生 CSS 防止双倍渲染！`, 'success');
         } catch (e) {
             notify(`导入失败：${e.message}`, 'error');
         }
     }
 
-    // 一键托管当前酒馆正在使用的 #custom_css（最适合小白）
     async function hostCurrentNativeCSS() {
+        const ctx = getSTContext();
         const textarea = document.getElementById('custom_css');
-        const css = textarea ? textarea.value : '';
+        const css = (textarea && textarea.value) || (ctx && ctx.powerUserSettings && ctx.powerUserSettings.custom_css) || '';
         if (!css.trim()) {
-            notify('当前酒馆原生自定义 CSS 框是空的，请先在外观里选好美化，或直接点「导入美化 JSON」。', 'warning');
+            notify('当前原生自定义 CSS 框是空的，请先选好美化或直接点「导入美化 JSON」。', 'warning');
             return;
         }
 
@@ -568,10 +504,9 @@
         clearNativeCustomCSS();
         await applyActiveTheme();
         renderThemeList();
-        notify(`已将《${currentName}》（${sizeKB} KB）移入加速舱托管！`, 'success');
+        notify(`已将《${currentName}》（${sizeKB} KB）移入加速舱并清空原生 CSS！`, 'success');
     }
 
-    // 一键还原回酒馆原生 #custom_css（零数据丢失风险）
     function restoreActiveToNative() {
         const theme = state.themes.find((t) => t.id === state.settings.activeThemeId);
         if (!theme) {
@@ -579,24 +514,34 @@
             return;
         }
 
+        const ctx = getSTContext();
+        if (ctx && ctx.powerUserSettings) {
+            ctx.powerUserSettings.custom_css = theme.custom_css;
+        }
+
         const textarea = document.getElementById('custom_css');
         if (textarea) {
             textarea.value = theme.custom_css;
-            textarea.dispatchEvent(new Event('input', { bubbles: true }));
-            textarea.dispatchEvent(new Event('change', { bubbles: true }));
+            if (window.jQuery) {
+                try {
+                    window.jQuery(textarea).val(theme.custom_css).trigger('input').trigger('change');
+                } catch (e) {}
+            } else {
+                textarea.dispatchEvent(new Event('input', { bubbles: true }));
+                textarea.dispatchEvent(new Event('change', { bubbles: true }));
+            }
         }
 
         state.settings.activeThemeId = null;
         saveSettings();
         removeInjectedCSS();
-        clearAllBlurLayers();
         renderThemeList();
         updatePanelStatus();
         notify(`已将《${theme.name}》原封不动还原回酒馆原生 CSS 框。`, 'success');
     }
 
     // =========================================================================
-    // 8. 构建小白友好的扩展设置面板
+    // 7. 设置面板
     // =========================================================================
     function updatePanelStatus() {
         const statusEl = document.getElementById('sttb_status_text');
@@ -607,14 +552,18 @@
         const modeMap = { lossless: '无损加速', turbo: '极速流畅', native: '原版直出' };
         badgeEl.textContent = modeMap[state.settings.mode] || '无损加速';
 
+        const nativeWarn = isNativeCustomCSSStillPresent()
+            ? '<span style="color:#c94a38;font-weight:600;">检测到原生框仍有残留，请点「强清原生框」</span>'
+            : '原生 CSS 框：已清空减负';
+
         if (theme) {
             statusEl.innerHTML =
                 `正在托管：<strong>${theme.name}</strong>（${theme.sizeKB} KB）<br>` +
-                `预模糊：${state.preblurStatus} ｜ 已转译高频选择器：${state.rewrittenHasCount} 处`;
+                `已休眠离屏楼层：<strong>${state.sleepingCount}</strong> / ${state.totalMesCount} 层 ｜ 转译选择器：${state.rewrittenHasCount} 处<br>` +
+                nativeWarn;
         } else {
             statusEl.innerHTML =
-                `当前未托管外置美化（仅对现有界面运行视口休眠保护）<br>` +
-                `预模糊：${state.preblurStatus}`;
+                `未托管外置美化（仅运行离屏楼层休眠：${state.sleepingCount}/${state.totalMesCount} 层）`;
         }
     }
 
@@ -674,7 +623,7 @@
         const html = `
         <div id="sttb_settings_panel" class="inline-drawer">
             <div class="inline-drawer-toggle inline-drawer-header">
-                <b>美化无损加速舱 (Theme Booster)</b>
+                <b>美化无损加速舱 (Theme Booster v1.1)</b>
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
@@ -693,21 +642,22 @@
                     <div class="sttb-btn-row">
                         <button id="sttb_btn_host_current" class="menu_button">一键托管当前美化</button>
                         <button id="sttb_btn_import_json" class="menu_button">导入美化 JSON</button>
+                        <button id="sttb_btn_clear_native" class="menu_button">强清原生框</button>
                         <button id="sttb_btn_restore" class="menu_button">还原到原生框</button>
                         <input id="sttb_file_input" type="file" accept=".json" style="display:none;" />
                     </div>
 
                     <div class="sttb-toggle-list">
                         <label class="sttb-toggle-row">
-                            <span>视口外气泡安全休眠（防长对话越聊越卡）</span>
+                            <span>高楼层离屏真休眠（释放屏幕外显存）</span>
                             <input id="sttb_chk_sleep" type="checkbox" />
                         </label>
                         <label class="sttb-toggle-row">
-                            <span>静态壁纸预模糊替身（大幅降低毛玻璃掉帧）</span>
-                            <input id="sttb_chk_preblur" type="checkbox" />
+                            <span>移动端毛玻璃轻量优化（去重绘不偏色）</span>
+                            <input id="sttb_chk_blur_opt" type="checkbox" />
                         </label>
                         <label class="sttb-toggle-row">
-                            <span>自动转译全局 :has() 选择器（防流式吐字卡顿）</span>
+                            <span>自动转译全局 :has() 选择器（防吐字卡顿）</span>
                             <input id="sttb_chk_has" type="checkbox" />
                         </label>
                     </div>
@@ -715,7 +665,7 @@
                     <div id="sttb_theme_list" class="sttb-theme-list"></div>
 
                     <div class="sttb-hint">
-                        说明：托管后会自动清空酒馆原生「自定义 CSS」框以加速抽屉与保存，原作者的伪元素与排版 100% 保留；如需修改代码可随时点「还原到原生框」。
+                        v1.1 说明：已移除导致毛玻璃变暗的替身层；托管后请确认上方显示「原生 CSS 框：已清空减负」，避免同一份美化同时渲染两遍。
                     </div>
                 </div>
             </div>
@@ -724,7 +674,6 @@
 
         container.insertAdjacentHTML('beforeend', html);
 
-        // 绑定模式切换
         const modeBtns = container.querySelectorAll('.sttb-mode-btn');
         const refreshModeButtons = () => {
             modeBtns.forEach((b) => b.classList.toggle('active', b.dataset.mode === state.settings.mode));
@@ -739,9 +688,13 @@
         });
         refreshModeButtons();
 
-        // 绑定操作按钮
         document.getElementById('sttb_btn_host_current').addEventListener('click', hostCurrentNativeCSS);
         document.getElementById('sttb_btn_restore').addEventListener('click', restoreActiveToNative);
+        document.getElementById('sttb_btn_clear_native').addEventListener('click', () => {
+            clearNativeCustomCSS();
+            setTimeout(updatePanelStatus, 150);
+            notify('已强力清空酒馆原生自定义 CSS 框！', 'success');
+        });
 
         const fileInput = document.getElementById('sttb_file_input');
         document.getElementById('sttb_btn_import_json').addEventListener('click', () => fileInput.click());
@@ -751,13 +704,12 @@
             fileInput.value = '';
         });
 
-        // 绑定细分开关
         const chkSleep = document.getElementById('sttb_chk_sleep');
-        const chkPreblur = document.getElementById('sttb_chk_preblur');
+        const chkBlurOpt = document.getElementById('sttb_chk_blur_opt');
         const chkHas = document.getElementById('sttb_chk_has');
 
         chkSleep.checked = state.settings.enableOffscreenSleep;
-        chkPreblur.checked = state.settings.enablePreblur;
+        chkBlurOpt.checked = state.settings.enableMobileBlurOpt;
         chkHas.checked = state.settings.enableHasRewrite;
 
         chkSleep.addEventListener('change', () => {
@@ -765,10 +717,10 @@
             saveSettings();
             setupOffscreenObserver();
         });
-        chkPreblur.addEventListener('change', () => {
-            state.settings.enablePreblur = chkPreblur.checked;
+        chkBlurOpt.addEventListener('change', async () => {
+            state.settings.enableMobileBlurOpt = chkBlurOpt.checked;
             saveSettings();
-            refreshPreblurWallpaper(true);
+            await applyActiveTheme();
         });
         chkHas.addEventListener('change', async () => {
             state.settings.enableHasRewrite = chkHas.checked;
@@ -781,7 +733,7 @@
     }
 
     // =========================================================================
-    // 9. 初始化入口
+    // 8. 初始化入口
     // =========================================================================
     async function init() {
         loadSettings();
@@ -797,7 +749,6 @@
         await applyActiveTheme();
     }
 
-    // 兼容 jQuery ready 与普通 DOMContentLoaded
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', () => setTimeout(init, 400));
     } else {
